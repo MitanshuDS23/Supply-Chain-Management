@@ -1,0 +1,812 @@
+{
+  "info": {
+    "_postman_id": "417ea4a1-99b1-5c21-af7c-48bc6f235302",
+    "name": "SCM - Shipments",
+    "description": "Shipments endpoints (through the API gateway). Ids created by other collections are shared through the environment; run 00-SCM-E2E-Flow first for a fully populated environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-login: requests declare their role with \"Authorization: Bearer {{token_<role>}}\".",
+          "const auth = (pm.request.headers.get('Authorization') || '');",
+          "const m = auth.match(/\\{\\{token_(\\w+)\\}\\}/);",
+          "if (m) {",
+          "  const role = m[1], key = 'token_' + role;",
+          "  const tok = pm.environment.get(key);",
+          "  const exp = Number(pm.environment.get(key + '_exp') || 0);",
+          "  if (!tok || Date.now() > exp - 60000) {",
+          "    pm.sendRequest({",
+          "      url: pm.environment.get('baseUrl') + '/api/auth/login',",
+          "      method: 'POST',",
+          "      header: { 'Content-Type': 'application/json' },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        email: pm.environment.get(role + '_username'),",
+          "        password: pm.environment.get(role + '_password') }) }",
+          "    }, (err, res) => {",
+          "      if (err || res.code !== 200) { console.error('Auto-login failed for ' + role, err || res.text()); return; }",
+          "      const j = res.json();",
+          "      pm.environment.set(key, j.token);",
+          "      pm.environment.set(key + '_exp', Date.now() + (Number(j.expiresIn) || 3600) * 1000);",
+          "    });",
+          "  }",
+          "}",
+          "if (!pm.environment.get('runId')) { pm.environment.set('runId', String(Date.now()).slice(-8)); }",
+          "// Eventual consistency (Kafka): retried requests wait 2s between attempts.",
+          "if (Number(pm.environment.get('retry_' + pm.info.requestName) || 0) > 0) { setTimeout(() => {}, 2000); }"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Setup",
+      "item": [
+        {
+          "name": "Start run (fresh runId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"gateway is UP\", () => pm.expect(body.status === 'UP').to.be.ok);"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New unique suffix for names/codes created during this run, so collections can be re-run",
+                  "pm.environment.set('runId', String(Date.now()).slice(-8));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/actuator/health",
+            "description": "Public. Generates a fresh {{runId}} so every run creates uniquely named data."
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 Shipments",
+      "item": [
+        {
+          "name": "Shipment auto-created from CONFIRMED order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "const _rk = 'retry_' + pm.info.requestName;",
+                  "const _n = Number(pm.environment.get(_rk) || 0);",
+                  "let _ready = false; try { _ready = !!(pm.response.code === 200); } catch (e) { _ready = false; }",
+                  "if (!_ready && _n < 15) {",
+                  "  pm.environment.set(_rk, _n + 1);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.environment.unset(_rk);",
+                  "  pm.test('eventually consistent condition reached', () => pm.expect(_ready).to.be.true);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const s = Array.isArray(body) ? body[0] : (body.content ? body.content[0] : one('shipment'));",
+                  "if (s.id !== undefined && s.id !== null) { pm.environment.set('shipmentId', s.id); }",
+                  "if (s.trackingNumber !== undefined && s.trackingNumber !== null) { pm.environment.set('trackingNumber', s.trackingNumber); }",
+                  "pm.test(\"PENDING\", () => pm.expect(s.status === 'PENDING').to.be.ok);",
+                  "pm.test(\"address from order\", () => pm.expect(s.destinationAddress === '221B Baker Street, London').to.be.ok);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/order/{{orderId}}",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Assign delivery agent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"ASSIGNED\", () => pm.expect(one('shipment').status === 'ASSIGNED').to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/{{shipmentId}}/assign",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"deliveryAgentId\": \"{{delivery_username}}\",\n  \"carrier\": \"DHL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Delivery agent cannot create shipments -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_delivery}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments",
+            "description": "Role: delivery",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"orderId\": {{orderId}}, \"carrier\": \"UPS\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Manual shipment for an unknown order -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 400', () => pm.expect(pm.response.code).to.be.oneOf([400]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": 999999999,\n  \"carrier\": \"UPS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Dispatch",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"{message, shipment}\", () => pm.expect(body.message && body.shipment && body.shipment.status === 'DISPATCHED').to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_delivery}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/{{shipmentId}}/status",
+            "description": "Role: delivery",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DISPATCHED\",\n  \"location\": \"North Distribution Centre\",\n  \"description\": \"Left the warehouse\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Dispatched order cannot be cancelled -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}/cancel",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Order became SHIPPED (event)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "const _rk = 'retry_' + pm.info.requestName;",
+                  "const _n = Number(pm.environment.get(_rk) || 0);",
+                  "let _ready = false; try { _ready = !!(one('order').status === 'SHIPPED'); } catch (e) { _ready = false; }",
+                  "if (!_ready && _n < 15) {",
+                  "  pm.environment.set(_rk, _n + 1);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.environment.unset(_rk);",
+                  "  pm.test('eventually consistent condition reached', () => pm.expect(_ready).to.be.true);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "In transit",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_delivery}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/{{shipmentId}}/status",
+            "description": "Role: delivery",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"IN_TRANSIT\",\n  \"location\": \"M1 Motorway\",\n  \"description\": \"On the way\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Out for delivery",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_delivery}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/{{shipmentId}}/status",
+            "description": "Role: delivery",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"OUT_FOR_DELIVERY\",\n  \"location\": \"London\",\n  \"description\": \"With courier\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Invalid transition -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 400 or 409', () => pm.expect(pm.response.code).to.be.oneOf([400, 409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_delivery}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/{{shipmentId}}/status",
+            "description": "Role: delivery",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"PENDING\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Delivered",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"deliveredAt set\", () => pm.expect(one('shipment').deliveredAt).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_delivery}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/{{shipmentId}}/status",
+            "description": "Role: delivery",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DELIVERED\",\n  \"location\": \"221B Baker Street\",\n  \"description\": \"Signed by customer\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Customer tracks shipment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"full tracking history\", () => pm.expect(one('shipment').trackingEvents.length >= 5).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/track/{{trackingNumber}}",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Finance cannot track shipments -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/track/{{trackingNumber}}",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Customer lists own shipments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"contains the shipment\", () => pm.expect(list().some(s => s.id == pm.environment.get('shipmentId'))).to.be.ok);",
+                  "pm.test(\"only own\", () => pm.expect(list().every(s => s.customerId === pm.environment.get('customer_username'))).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments/my?page=0&size=50",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Order became DELIVERED (event)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "const _rk = 'retry_' + pm.info.requestName;",
+                  "const _n = Number(pm.environment.get(_rk) || 0);",
+                  "let _ready = false; try { _ready = !!(one('order').status === 'DELIVERED'); } catch (e) { _ready = false; }",
+                  "if (!_ready && _n < 15) {",
+                  "  pm.environment.set(_rk, _n + 1);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.environment.unset(_rk);",
+                  "  pm.test('eventually consistent condition reached', () => pm.expect(_ready).to.be.true);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "List delivered shipments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments?status=DELIVERED&page=0&size=20",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Second active shipment for order -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"orderId\": {{orderId}}, \"carrier\": \"UPS\", \"destinationAddress\": \"x\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Customer cannot list shipments -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/shipments",
+            "description": "Role: customer"
+          }
+        }
+      ]
+    }
+  ]
+}

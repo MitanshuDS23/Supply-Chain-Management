@@ -1,0 +1,791 @@
+{
+  "info": {
+    "_postman_id": "bc60a86c-3880-54c0-81e4-513ffa665e17",
+    "name": "SCM - Orders",
+    "description": "Orders endpoints (through the API gateway). Ids created by other collections are shared through the environment; run 00-SCM-E2E-Flow first for a fully populated environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-login: requests declare their role with \"Authorization: Bearer {{token_<role>}}\".",
+          "const auth = (pm.request.headers.get('Authorization') || '');",
+          "const m = auth.match(/\\{\\{token_(\\w+)\\}\\}/);",
+          "if (m) {",
+          "  const role = m[1], key = 'token_' + role;",
+          "  const tok = pm.environment.get(key);",
+          "  const exp = Number(pm.environment.get(key + '_exp') || 0);",
+          "  if (!tok || Date.now() > exp - 60000) {",
+          "    pm.sendRequest({",
+          "      url: pm.environment.get('baseUrl') + '/api/auth/login',",
+          "      method: 'POST',",
+          "      header: { 'Content-Type': 'application/json' },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        email: pm.environment.get(role + '_username'),",
+          "        password: pm.environment.get(role + '_password') }) }",
+          "    }, (err, res) => {",
+          "      if (err || res.code !== 200) { console.error('Auto-login failed for ' + role, err || res.text()); return; }",
+          "      const j = res.json();",
+          "      pm.environment.set(key, j.token);",
+          "      pm.environment.set(key + '_exp', Date.now() + (Number(j.expiresIn) || 3600) * 1000);",
+          "    });",
+          "  }",
+          "}",
+          "if (!pm.environment.get('runId')) { pm.environment.set('runId', String(Date.now()).slice(-8)); }",
+          "// Eventual consistency (Kafka): retried requests wait 2s between attempts.",
+          "if (Number(pm.environment.get('retry_' + pm.info.requestName) || 0) > 0) { setTimeout(() => {}, 2000); }"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Setup",
+      "item": [
+        {
+          "name": "Start run (fresh runId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"gateway is UP\", () => pm.expect(body.status === 'UP').to.be.ok);"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New unique suffix for names/codes created during this run, so collections can be re-run",
+                  "pm.environment.set('runId', String(Date.now()).slice(-8));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/actuator/health",
+            "description": "Public. Generates a fresh {{runId}} so every run creates uniquely named data."
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Orders",
+      "item": [
+        {
+          "name": "Stock before order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (body.currentStock !== undefined && body.currentStock !== null) { pm.environment.set('stockBeforeOrder', body.currentStock); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Customer places order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "if (one('order').id !== undefined && one('order').id !== null) { pm.environment.set('orderId', one('order').id); }",
+                  "pm.test(\"PLACED\", () => pm.expect(one('order').status === 'PLACED').to.be.ok);",
+                  "pm.test(\"total computed from catalogue prices (2x2.75 + 3.0)\", () => pm.expect(Math.abs(one('order').totalAmount - 8.5) < 0.001).to.be.ok);",
+                  "pm.test(\"owned by customer\", () => pm.expect(one('order').customerid === pm.environment.get('customer_username')).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders",
+            "description": "Role: customer",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    { \"productId\": {{productId}}, \"quantity\": 2 },\n    { \"productId\": {{product2Id}}, \"quantity\": 1 }\n  ],\n  \"shippingAddress\": \"221B Baker Street, London\",\n  \"notes\": \"Leave at reception\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Stock reserved",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock reduced by 2\", () => pm.expect(body.currentStock === Number(pm.environment.get('stockBeforeOrder')) - 2).to.be.ok);",
+                  "if (body.currentStock !== undefined && body.currentStock !== null) { pm.environment.set('stockAfterOrder', body.currentStock); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Insufficient stock -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders",
+            "description": "Role: customer",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"items\": [ { \"productId\": {{productId}}, \"quantity\": 100000 } ], \"shippingAddress\": \"x\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Failed order did not touch stock",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"unchanged\", () => pm.expect(body.currentStock === Number(pm.environment.get('stockAfterOrder'))).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Unknown product -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 400', () => pm.expect(pm.response.code).to.be.oneOf([400]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders",
+            "description": "Role: customer",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": 999999999,\n      \"quantity\": 1\n    }\n  ],\n  \"shippingAddress\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Empty order -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 400', () => pm.expect(pm.response.code).to.be.oneOf([400]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders",
+            "description": "Role: customer",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Staff order for an unknown customer -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 400', () => pm.expect(pm.response.code).to.be.oneOf([400]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders",
+            "description": "Role: manager",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"customerid\": \"ghost{{runId}}\", \"items\": [ { \"productId\": {{productId}}, \"quantity\": 1 } ], \"shippingAddress\": \"x\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "My orders",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"contains order\", () => pm.expect(list().some(o => o.id == pm.environment.get('orderId'))).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/my",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Customer sees only own orders",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"only own\", () => pm.expect(list().every(o => o.customerid === pm.environment.get('customer_username'))).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders?pageNo=0&pageSize=100",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Manager gets order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"2 items\", () => pm.expect(one('order').items.length === 2).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Customer cannot accept -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}/accept",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Warehouse accepts order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"CONFIRMED\", () => pm.expect(one('order').status === 'CONFIRMED' || /confirm|accept/i.test(body.message||'')).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}/accept",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Accept twice -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}/accept",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Customer places second order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "if (one('order').id !== undefined && one('order').id !== null) { pm.environment.set('order2Id', one('order').id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders",
+            "description": "Role: customer",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"items\": [ { \"productId\": {{productId}}, \"quantity\": 3 } ], \"shippingAddress\": \"221B Baker Street, London\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Customer cancels second order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{order2Id}}/cancel",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Cancel restored stock",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock restored\", () => pm.expect(body.currentStock === Number(pm.environment.get('stockAfterOrder'))).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Cancel twice -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{order2Id}}/cancel",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Orders by status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/status/CONFIRMED",
+            "description": "Role: manager"
+          }
+        }
+      ]
+    }
+  ]
+}

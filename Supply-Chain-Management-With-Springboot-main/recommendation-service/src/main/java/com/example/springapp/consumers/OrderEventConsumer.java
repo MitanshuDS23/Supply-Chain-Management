@@ -1,51 +1,68 @@
 package com.example.springapp.consumers;
 
 import com.example.springapp.events.OrderEvent;
+import com.example.springapp.service.TopProductsTracker;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.common.TopicPartition;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.stereotype.Service;
+import org.springframework.kafka.listener.ConsumerSeekAware;
+import org.springframework.stereotype.Component;
 
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
-@Service
+/**
+ * Counts product popularity from order-events: a CREATED order adds its units, a CANCELLED order removes them.
+ *
+ * <p>The counts live in memory only. So every time Kafka assigns the topic to this service (at start-up or
+ * after a rebalance) the counts are cleared and the topic is read again from the beginning. Events that arrive
+ * twice are ignored by the tracker. This assumes a single recommendation-service instance.
+ */
+@Component
 @Slf4j
-public class OrderEventConsumer {
+@RequiredArgsConstructor
+public class OrderEventConsumer implements ConsumerSeekAware {
 
-    // Simple in-memory tracking of popular products
-    private final Map<Long, Integer> productOrderCount = new HashMap<>();
+    private final TopProductsTracker tracker;
 
-    @KafkaListener(topics = "${kafka.topic.order-events}", groupId = "${spring.kafka.consumer.group-id}")
-    public void consumeOrderEvent(OrderEvent event) {
-        try {
-            log.info("Received order event: {} for order ID: {}", event.getEventType(), event.getOrderId());
-
-            switch (event.getEventType()) {
-                case CREATED:
-                    log.info("Order created with {} items - Total: ${}",
-                            event.getQuantity(), event.getTotalAmount());
-                    // Track product popularity for recommendations
-                    if (event.getProductId() != null) {
-                        trackProductPopularity(event.getProductId(), event.getQuantity());
-                    }
-                    break;
-                case CONFIRMED:
-                    log.info("Order confirmed: {}", event.getOrderId());
-                    break;
-                case CANCELLED:
-                    log.info("Order cancelled: {}", event.getOrderId());
-                    break;
-            }
-        } catch (Exception e) {
-            log.error("Error processing order event: {}", e.getMessage(), e);
+    @Override
+    public void onPartitionsAssigned(Map<TopicPartition, Long> assignments, ConsumerSeekCallback callback) {
+        if (!assignments.isEmpty()) {
+            log.info("Rebuilding product popularity from the beginning of {}", assignments.keySet());
+            tracker.reset();
+            callback.seekToBeginning(assignments.keySet());
         }
     }
 
-    private void trackProductPopularity(Long productId, Integer quantity) {
-        productOrderCount.merge(productId, quantity, Integer::sum);
-        log.info("Product {} popularity updated - Total orders: {}",
-                productId, productOrderCount.get(productId));
-        // In a real system, this would be persisted and used for ML-based
-        // recommendations
+    @KafkaListener(topics = "${kafka.topic.order-events}")
+    public void on(OrderEvent event) {
+        if (event.getEventType() == null || event.getOrderId() == null) {
+            return;
+        }
+        String type = event.getEventType().trim().toUpperCase(Locale.ROOT);
+        if (type.equals("CREATED")) {
+            tracker.orderCreated(event.getOrderId(), lines(event));
+        } else if (type.equals("CANCELLED")) {
+            tracker.orderCancelled(event.getOrderId());
+        } else {
+            log.trace("Order {} event {} does not affect popularity", event.getOrderId(), event.getEventType());
+        }
+    }
+
+    /** The order's lines that have a product and a quantity. */
+    private static List<TopProductsTracker.Line> lines(OrderEvent event) {
+        if (event.getItems() == null) {
+            return List.of();
+        }
+        List<TopProductsTracker.Line> lines = new ArrayList<>();
+        for (OrderEvent.Item item : event.getItems()) {
+            if (item != null && item.getProductId() != null && item.getQuantity() != null) {
+                lines.add(new TopProductsTracker.Line(item.getProductId(), item.getProductName(), item.getQuantity()));
+            }
+        }
+        return List.copyOf(lines);
     }
 }

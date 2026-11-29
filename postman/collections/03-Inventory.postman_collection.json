@@ -1,0 +1,1033 @@
+{
+  "info": {
+    "_postman_id": "176fee3b-944e-5246-a228-f474f6011efa",
+    "name": "SCM - Inventory",
+    "description": "Inventory endpoints (through the API gateway). Ids created by other collections are shared through the environment; run 00-SCM-E2E-Flow first for a fully populated environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-login: requests declare their role with \"Authorization: Bearer {{token_<role>}}\".",
+          "const auth = (pm.request.headers.get('Authorization') || '');",
+          "const m = auth.match(/\\{\\{token_(\\w+)\\}\\}/);",
+          "if (m) {",
+          "  const role = m[1], key = 'token_' + role;",
+          "  const tok = pm.environment.get(key);",
+          "  const exp = Number(pm.environment.get(key + '_exp') || 0);",
+          "  if (!tok || Date.now() > exp - 60000) {",
+          "    pm.sendRequest({",
+          "      url: pm.environment.get('baseUrl') + '/api/auth/login',",
+          "      method: 'POST',",
+          "      header: { 'Content-Type': 'application/json' },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        email: pm.environment.get(role + '_username'),",
+          "        password: pm.environment.get(role + '_password') }) }",
+          "    }, (err, res) => {",
+          "      if (err || res.code !== 200) { console.error('Auto-login failed for ' + role, err || res.text()); return; }",
+          "      const j = res.json();",
+          "      pm.environment.set(key, j.token);",
+          "      pm.environment.set(key + '_exp', Date.now() + (Number(j.expiresIn) || 3600) * 1000);",
+          "    });",
+          "  }",
+          "}",
+          "if (!pm.environment.get('runId')) { pm.environment.set('runId', String(Date.now()).slice(-8)); }",
+          "// Eventual consistency (Kafka): retried requests wait 2s between attempts.",
+          "if (Number(pm.environment.get('retry_' + pm.info.requestName) || 0) > 0) { setTimeout(() => {}, 2000); }"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Setup",
+      "item": [
+        {
+          "name": "Start run (fresh runId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"gateway is UP\", () => pm.expect(body.status === 'UP').to.be.ok);"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New unique suffix for names/codes created during this run, so collections can be re-run",
+                  "pm.environment.set('runId', String(Date.now()).slice(-8));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/actuator/health",
+            "description": "Public. Generates a fresh {{runId}} so every run creates uniquely named data."
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Inventory",
+      "item": [
+        {
+          "name": "Inventory created for product",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "const _rk = 'retry_' + pm.info.requestName;",
+                  "const _n = Number(pm.environment.get(_rk) || 0);",
+                  "let _ready = false; try { _ready = !!(pm.response.code === 200); } catch (e) { _ready = false; }",
+                  "if (!_ready && _n < 15) {",
+                  "  pm.environment.set(_rk, _n + 1);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.environment.unset(_rk);",
+                  "  pm.test('eventually consistent condition reached', () => pm.expect(_ready).to.be.true);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"initial stock 50\", () => pm.expect(body.currentStock === 50).to.be.ok);",
+                  "pm.test(\"capacity 200\", () => pm.expect(body.maxCapacity === 200).to.be.ok);",
+                  "pm.test(\"reorder level 10\", () => pm.expect(body.reorderLevel === 10).to.be.ok);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Restock +20",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock 70\", () => pm.expect(one('inventory').currentStock === 70).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/restock/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 20,\n  \"notes\": \"Weekly delivery\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Reduce -5",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock 65\", () => pm.expect(one('inventory').currentStock === 65).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/reduce/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Reduce more than available -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/reduce/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 100000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Restock over capacity -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/restock/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 100000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Restock zero -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 400', () => pm.expect(pm.response.code).to.be.oneOf([400]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/restock/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Adjust (cycle count) to 60",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock 60\", () => pm.expect(one('inventory').currentStock === 60).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/adjust/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"newStock\": 60,\n  \"reason\": \"Cycle count\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Release +5 (returned)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock 65\", () => pm.expect(one('inventory').currentStock === 65).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/release/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 5,\n  \"notes\": \"Customer return\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Reduce -1 with an operationId",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"stock 64\", () => pm.expect(one('inventory').currentStock === 64).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/reduce/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1,\n  \"operationId\": \"pm-{{runId}}-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Replay of the same operationId is not applied twice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"still 64\", () => pm.expect(one('inventory').currentStock === 64).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/reduce/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1,\n  \"operationId\": \"pm-{{runId}}-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Manager cannot void operations (internal) -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/operations/void",
+            "description": "Role: manager",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"operationId\": \"pm-{{runId}}-1\", \"productId\": {{productId}} }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Admin voids the operation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"voided and reversed\", () => pm.expect(body.status === 'VOIDED' && body.applied === true).to.be.ok);",
+                  "pm.test(\"stock back to 65\", () => pm.expect(body.inventory && body.inventory.currentStock === 65).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_admin}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/operations/void",
+            "description": "Role: admin",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"operationId\": \"pm-{{runId}}-1\", \"productId\": {{productId}} }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Void again is a no-op",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"nothing applied twice\", () => pm.expect(body.applied === false).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_admin}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/operations/void",
+            "description": "Role: admin",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"operationId\": \"pm-{{runId}}-1\", \"productId\": {{productId}} }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Replaying a voided operation -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/reduce/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1,\n  \"operationId\": \"pm-{{runId}}-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Transaction history",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"transactions recorded\", () => pm.expect(list().length >= 4).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}/transactions?page=0&size=20",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Customer cannot read the stock ledger -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}/transactions",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Manager cannot call internal create-from-product -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/create-from-product",
+            "description": "Role: manager",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"productId\": {{productId}}, \"productName\": \"x\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Sales rate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"has dailySalesRate\", () => pm.expect(body.dailySalesRate !== undefined).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/{{productId}}/sales-rate?days=30",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Update reorder level",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/reorder-level/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reorderLevel\": 15\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Update consumption",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/consumption/{{productId}}",
+            "description": "Role: warehouse",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"averageDailyConsumption\": 4.5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List inventory",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"array\", () => pm.expect(Array.isArray(body)).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory?pageNo=0&pageSize=100",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Low stock items",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/low-stock",
+            "description": "Role: warehouse"
+          }
+        },
+        {
+          "name": "Customer cannot restock -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/inventory/restock/{{productId}}",
+            "description": "Role: customer",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

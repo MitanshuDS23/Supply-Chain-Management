@@ -1,0 +1,9 @@
+[
+  { "username": "manager",     "fullName": "Demo Manager",             "email": "manager@scm.local",     "role": "MANAGER",             "password": "Manager@123",     "supplierId": null },
+  { "username": "procurement", "fullName": "Demo Procurement Officer", "email": "procurement@scm.local", "role": "PROCUREMENT_OFFICER", "password": "Procurement@123", "supplierId": null },
+  { "username": "warehouse",   "fullName": "Demo Warehouse Staff",     "email": "warehouse@scm.local",   "role": "WAREHOUSE_STAFF",     "password": "Warehouse@123",   "supplierId": null },
+  { "username": "delivery",    "fullName": "Demo Delivery Agent",      "email": "delivery@scm.local",    "role": "DELIVERY_AGENT",      "password": "Delivery@123",    "supplierId": null },
+  { "username": "finance",     "fullName": "Demo Finance Officer",     "email": "finance@scm.local",     "role": "FINANCE",             "password": "Finance@123",     "supplierId": null },
+  { "username": "supplier",    "fullName": "Demo Supplier",            "email": "supplier@scm.local",    "role": "SUPPLIER",            "password": "Supplier@123",    "supplierId": "SUP-1001" },
+  { "username": "customer",    "fullName": "Demo Customer",            "email": "customer@scm.local",    "role": "CUSTOMER",            "password": "Customer@123",    "supplierId": null }
+]

@@ -1,0 +1,5 @@
+com.example.common.security.SecurityAutoConfiguration
+com.example.common.web.GlobalExceptionHandler
+com.example.common.events.KafkaCommonAutoConfiguration
+com.example.common.web.ErrorResponseAutoConfiguration
+com.example.common.web.RequestIdAutoConfiguration

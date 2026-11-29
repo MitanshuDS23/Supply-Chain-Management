@@ -1,0 +1,632 @@
+{
+  "info": {
+    "_postman_id": "3e66885e-7ab7-5917-8e7b-10b9cc90f5d5",
+    "name": "SCM - Billing",
+    "description": "Billing endpoints (through the API gateway). Ids created by other collections are shared through the environment; run 00-SCM-E2E-Flow first for a fully populated environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-login: requests declare their role with \"Authorization: Bearer {{token_<role>}}\".",
+          "const auth = (pm.request.headers.get('Authorization') || '');",
+          "const m = auth.match(/\\{\\{token_(\\w+)\\}\\}/);",
+          "if (m) {",
+          "  const role = m[1], key = 'token_' + role;",
+          "  const tok = pm.environment.get(key);",
+          "  const exp = Number(pm.environment.get(key + '_exp') || 0);",
+          "  if (!tok || Date.now() > exp - 60000) {",
+          "    pm.sendRequest({",
+          "      url: pm.environment.get('baseUrl') + '/api/auth/login',",
+          "      method: 'POST',",
+          "      header: { 'Content-Type': 'application/json' },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        email: pm.environment.get(role + '_username'),",
+          "        password: pm.environment.get(role + '_password') }) }",
+          "    }, (err, res) => {",
+          "      if (err || res.code !== 200) { console.error('Auto-login failed for ' + role, err || res.text()); return; }",
+          "      const j = res.json();",
+          "      pm.environment.set(key, j.token);",
+          "      pm.environment.set(key + '_exp', Date.now() + (Number(j.expiresIn) || 3600) * 1000);",
+          "    });",
+          "  }",
+          "}",
+          "if (!pm.environment.get('runId')) { pm.environment.set('runId', String(Date.now()).slice(-8)); }",
+          "// Eventual consistency (Kafka): retried requests wait 2s between attempts.",
+          "if (Number(pm.environment.get('retry_' + pm.info.requestName) || 0) > 0) { setTimeout(() => {}, 2000); }"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Setup",
+      "item": [
+        {
+          "name": "Start run (fresh runId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"gateway is UP\", () => pm.expect(body.status === 'UP').to.be.ok);"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New unique suffix for names/codes created during this run, so collections can be re-run",
+                  "pm.environment.set('runId', String(Date.now()).slice(-8));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/actuator/health",
+            "description": "Public. Generates a fresh {{runId}} so every run creates uniquely named data."
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 Billing",
+      "item": [
+        {
+          "name": "Sales invoice auto-created from order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "const _rk = 'retry_' + pm.info.requestName;",
+                  "const _n = Number(pm.environment.get(_rk) || 0);",
+                  "let _ready = false; try { _ready = !!(pm.response.code === 200); } catch (e) { _ready = false; }",
+                  "if (!_ready && _n < 15) {",
+                  "  pm.environment.set(_rk, _n + 1);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.environment.unset(_rk);",
+                  "  pm.test('eventually consistent condition reached', () => pm.expect(_ready).to.be.true);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const inv = Array.isArray(body) ? body[0] : (body.content ? body.content[0] : one('invoice'));",
+                  "if (inv.id !== undefined && inv.id !== null) { pm.environment.set('invoiceId', inv.id); }",
+                  "if (inv.balanceDue !== undefined && inv.balanceDue !== null) { pm.environment.set('invoiceBalance', inv.balanceDue); }",
+                  "pm.test(\"SALES\", () => pm.expect(inv.type === 'SALES').to.be.ok);",
+                  "pm.test(\"subtotal = order total\", () => pm.expect(Math.abs(inv.subtotal - 8.5) < 0.001).to.be.ok);",
+                  "pm.test(\"18% tax applied\", () => pm.expect(Math.abs(inv.totalAmount - 10.03) < 0.011).to.be.ok);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/order/{{orderId}}",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Partial payment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200 or 201', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/payments",
+            "description": "Role: finance",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 5.0,\n  \"method\": \"CARD\",\n  \"reference\": \"TXN-{{runId}}-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Invoice partially paid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"PARTIALLY_PAID\", () => pm.expect(one('invoice').status === 'PARTIALLY_PAID').to.be.ok);",
+                  "if (one('invoice').balanceDue !== undefined && one('invoice').balanceDue !== null) { pm.environment.set('invoiceBalance', one('invoice').balanceDue); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{invoiceId}}",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Overpayment -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/payments",
+            "description": "Role: finance",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 99999,\n  \"method\": \"CARD\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Pay remaining balance",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200 or 201', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/payments",
+            "description": "Role: finance",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"amount\": {{invoiceBalance}}, \"method\": \"BANK_TRANSFER\", \"reference\": \"TXN-{{runId}}-2\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Invoice paid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"PAID\", () => pm.expect(one('invoice').status === 'PAID').to.be.ok);",
+                  "pm.test(\"zero balance\", () => pm.expect(Number(one('invoice').balanceDue) === 0).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{invoiceId}}",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Payments of invoice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"2 payments\", () => pm.expect(list().length === 2).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/payments",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Billing summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"summary\", () => pm.expect(body.totalInvoiced !== undefined).to.be.ok);",
+                  "pm.test(\"receivables and payables reported separately\", () => pm.expect(body.receivables && body.payables).to.be.ok);",
+                  "pm.test(\"top-level = receivables\", () => pm.expect(Math.abs(body.totalInvoiced - body.receivables.totalInvoiced) < 0.001).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/summary",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Customer sees only own sales invoices",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"only own\", () => pm.expect(list().every(i => i.partyId === pm.environment.get('customer_username'))).to.be.ok);",
+                  "pm.test(\"only SALES\", () => pm.expect(list().every(i => i.type === 'SALES')).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices?page=0&size=50",
+            "description": "Role: customer"
+          }
+        },
+        {
+          "name": "Second open invoice for the same order -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 409', () => pm.expect(pm.response.code).to.be.oneOf([409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices",
+            "description": "Role: finance",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"type\": \"SALES\", \"partyId\": \"{{customer_username}}\", \"orderId\": {{orderId}}, \"subtotal\": 1 }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create manual invoice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "if (one('invoice').id !== undefined && one('invoice').id !== null) { pm.environment.set('manualInvoiceId', one('invoice').id); }",
+                  "pm.test(\"{message, invoice}\", () => pm.expect(body.message && body.invoice && body.invoice.id).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices",
+            "description": "Role: finance",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"SALES\",\n  \"partyId\": \"{{customer_username}}\",\n  \"subtotal\": 100,\n  \"notes\": \"Consulting\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Cancel manual invoice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"CANCELLED\", () => pm.expect(one('invoice').status === 'CANCELLED').to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/{{manualInvoiceId}}/cancel",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Run overdue check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_finance}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices/overdue-check",
+            "description": "Role: finance"
+          }
+        },
+        {
+          "name": "Warehouse cannot read invoices -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_warehouse}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/invoices",
+            "description": "Role: warehouse"
+          }
+        }
+      ]
+    }
+  ]
+}

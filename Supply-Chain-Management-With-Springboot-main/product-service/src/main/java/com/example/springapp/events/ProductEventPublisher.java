@@ -1,34 +1,33 @@
 package com.example.springapp.events;
 
-import lombok.extern.slf4j.Slf4j;
+import com.example.common.events.EventPublisher;
+import com.example.springapp.models.Product;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Component;
 
-@Service
-@Slf4j
+/**
+ * Publishes product lifecycle events keyed by product id. Delegates to the shared
+ * {@link EventPublisher}: sent after the surrounding transaction commits, never throws.
+ */
+@Component
 public class ProductEventPublisher {
 
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final EventPublisher eventPublisher;
+    private final String topic;
 
-    @Value("${kafka.topic.product-events}")
-    private String productEventsTopic;
-
-    public ProductEventPublisher(KafkaTemplate<String, Object> kafkaTemplate) {
-        this.kafkaTemplate = kafkaTemplate;
+    public ProductEventPublisher(EventPublisher eventPublisher,
+            @Value("${kafka.topic.product-events}") String topic) {
+        this.eventPublisher = eventPublisher;
+        this.topic = topic;
     }
 
-    public void publishProductEvent(ProductEvent event) {
-        // Fire-and-forget on a separate thread so a missing/slow broker never
-        // blocks the REST request that triggered the event.
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
-            try {
-                log.info("Publishing product event: {} for product ID: {}", event.getEventType(), event.getProductId());
-                kafkaTemplate.send(productEventsTopic, event.getProductId().toString(), event);
-                log.info("Product event published successfully");
-            } catch (Exception e) {
-                log.warn("Kafka unavailable, skipped product event {}: {}", event.getEventType(), e.getMessage());
-            }
-        });
+    public void publish(ProductEvent.EventType type, Product product) {
+        eventPublisher.publish(topic, product.getId(), ProductEvent.of(type, product));
+    }
+
+    /** CREATED event carrying the initial stock settings (fallback for inventory provisioning). */
+    public void publishCreated(Product product, int initialStock, int reorderLevel, int maxCapacity) {
+        eventPublisher.publish(topic, product.getId(),
+                ProductEvent.created(product, initialStock, reorderLevel, maxCapacity));
     }
 }

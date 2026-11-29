@@ -1,25 +1,30 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// Dev proxy: the browser talks only to the Vite origin (localhost:3000),
-// and Vite forwards each /svc/* prefix to the matching Spring Boot service.
-// This removes all CORS concerns during development.
-const svc = (target) => ({
-  target,
-  changeOrigin: true,
-  rewrite: (p) => p.replace(/^\/svc\/[^/]+/, ''),
-})
-
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    port: 3000,
-    proxy: {
-      '/svc/product': svc('http://localhost:8081'),
-      '/svc/inventory': svc('http://localhost:8082'),
-      '/svc/order': svc('http://localhost:8083'),
-      '/svc/recommendation': svc('http://localhost:8084'),
-      '/svc/user': svc('http://localhost:8085'),
+// All API traffic goes through the Spring Cloud API gateway (ARCHITECTURE.md §1).
+// In dev the browser only talks to the Vite origin (localhost:3000) and Vite forwards
+// /api/** to the gateway, so no CORS setup is needed. Override the target with
+// GATEWAY_URL and the dev port with PORT, in the environment or supply-chain-frontend/.env (see .env.example).
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+  const target = env.GATEWAY_URL || 'http://localhost:8080'
+  const port = Number(env.PORT) || 3000
+  const proxy = { '/api': { target, changeOrigin: true } }
+  return {
+    plugins: [react()],
+    server: { port, proxy },
+    preview: { port, proxy },
+    build: {
+      rollupOptions: {
+        output: {
+          // Keep the app chunk small: vendor libraries change rarely and cache well.
+          manualChunks: {
+            react: ['react', 'react-dom', 'react-router-dom'],
+            charts: ['recharts'],
+            vendor: ['axios', 'lucide-react'],
+          },
+        },
+      },
     },
-  },
+  }
 })

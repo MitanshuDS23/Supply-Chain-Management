@@ -1,42 +1,43 @@
 package com.example.springapp.consumers;
 
 import com.example.springapp.events.InventoryEvent;
+import com.example.springapp.service.InventoryAlertBuffer;
+import com.example.springapp.service.InventoryAlertBuffer.InventoryAlert;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Component;
 
-@Service
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Set;
+
+/** Keeps the latest LOW_STOCK_ALERT / OUT_OF_STOCK events for GET /recommendations/events. */
+@Component
 @Slf4j
+@RequiredArgsConstructor
 public class InventoryEventConsumer {
 
-    @KafkaListener(topics = "${kafka.topic.inventory-events}", groupId = "${spring.kafka.consumer.group-id}")
-    public void consumeInventoryEvent(InventoryEvent event) {
-        try {
-            log.info("Received inventory event: {} for product ID: {}", event.getEventType(), event.getProductId());
+    private static final Set<String> ALERT_TYPES = Set.of("LOW_STOCK_ALERT", "OUT_OF_STOCK");
 
-            switch (event.getEventType()) {
-                case LOW_STOCK_ALERT:
-                    log.info("LOW STOCK ALERT for product ID: {} - Current quantity: {}, Threshold: {}",
-                            event.getProductId(), event.getQuantity(), event.getThreshold());
-                    // Generate restock recommendation
-                    generateRestockRecommendation(event.getProductId(), event.getQuantity(), event.getThreshold());
-                    break;
-                case STOCK_UPDATED:
-                    log.info("Stock updated for product ID: {} - New quantity: {}",
-                            event.getProductId(), event.getQuantity());
-                    // Track stock changes for recommendation analysis
-                    break;
-            }
-        } catch (Exception e) {
-            log.error("Error processing inventory event: {}", e.getMessage(), e);
+    private final InventoryAlertBuffer buffer;
+
+    @KafkaListener(topics = "${kafka.topic.inventory-events}")
+    public void on(InventoryEvent event) {
+        if (event.getEventType() == null) {
+            return;
         }
-    }
-
-    private void generateRestockRecommendation(Long productId, Integer currentQuantity, Integer threshold) {
-        // Calculate recommended restock quantity (example: 2x threshold)
-        int recommendedQuantity = threshold * 2;
-        log.info("RECOMMENDATION: Restock product {} with {} units (current: {}, threshold: {})",
-                productId, recommendedQuantity, currentQuantity, threshold);
-        // In a real system, this would save to a database or send notifications
+        String type = event.getEventType().trim().toUpperCase(Locale.ROOT);
+        if (!ALERT_TYPES.contains(type)) {
+            return;
+        }
+        InventoryAlert alert = new InventoryAlert(type, event.getProductId(), event.getProductName(),
+                event.getQuantity(), event.getThreshold(), event.getChange(), event.getTransactionType(),
+                event.getTimestamp(), Instant.now());
+        boolean added = buffer.add(alert);
+        if (added) {
+            log.info("{} for product {} ({}): stock {} / reorder level {}", type, event.getProductId(),
+                    event.getProductName(), event.getQuantity(), event.getThreshold());
+        }
     }
 }

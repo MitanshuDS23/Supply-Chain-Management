@@ -1,446 +1,225 @@
-# Supply Chain Management System - Microservices Architecture
+# Supply Chain Management Platform – Spring Boot Microservices
 
-A comprehensive, scalable supply chain management system built with **Spring Boot microservices** and **Next.js** frontend. Designed for supermarkets to manage products, inventory, orders, and get AI-powered stock recommendations with real-time monitoring through Eureka service discovery.
+An enterprise-style supply chain platform: catalogue & suppliers, inventory, multi-warehouse stock and
+transfers, customer orders, procurement (purchase orders with approval and goods receipt), shipments and
+tracking, invoicing and payments, stock recommendations and notifications. It is built from Spring Boot
+microservices behind an API gateway, uses JWT authentication with role-based access control, and
+connects services through Kafka events. The frontend is React.
 
-## 🏗️ Architecture Overview
+> Binding contract for every service (ports, roles, topics, event schemas, REST endpoints):
+> **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**. Postman collections: **[postman/](postman/README.md)**.
 
-This application follows a **microservices architecture** with the following services:
+## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    Frontend (Next.js)                       │
-│                   http://localhost:3000                     │
-└────────────────────────┬────────────────────────────────────┘
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-         ▼               ▼               ▼
-┌─────────────┐  ┌─────────────┐  ┌─────────────┐
-│  Product    │  │  Inventory  │  │   Order     │
-│  Service    │  │  Service    │  │  Service    │
-│   :8081     │  │   :8082     │  │   :8083     │
-└─────────────┘  └─────────────┘  └─────────────┘
-         │               │               │
-         └───────────────┼───────────────┘
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-         ▼               ▼               ▼
-┌─────────────┐  ┌─────────────┐  ┌─────────────┐
-│Recommendation│ │    User     │  │   Eureka    │
-│  Service    │  │   Service   │  │   Server    │
-│   :8084     │  │   :8085     │  │   :8761     │
-└─────────────┘  └─────────────┘  └─────────────┘
-         │               │
-         └───────────────┘
-                 │
-                 ▼
-        ┌─────────────────┐
-        │  MySQL Database │
-        │ supermarket_sc  │
-        └─────────────────┘
+                         ┌──────────────────────────────┐
+  React (Vite) :3000 ──► │  API Gateway :8080           │  JWT validation, routing (lb://), CORS,
+                         │  Spring Cloud Gateway        │  rate limit on auth, circuit breakers,
+                         └──────────────┬───────────────┘  correlation ids / access log
+                                        │ (Eureka :8761 service discovery)
+   ┌──────────┬──────────┬──────────┬───┴──────┬───────────┬──────────┬──────────┬──────────┬──────────┐
+   ▼          ▼          ▼          ▼          ▼           ▼          ▼          ▼          ▼          ▼
+ user      product   inventory    order   recommend.  procurement warehouse  shipment   billing  notification
+ :8085      :8081      :8082      :8083     :8084        :8086      :8087      :8088      :8089     :8090
+   │          │          │          │                     │          │          │          │          │
+   └──────────┴──── MySQL (one schema per service) ───────┴──────────┴──────────┴──────────┴──────────┘
+              └────────────── Kafka: product / inventory / order / procurement / warehouse / shipment / billing events
 ```
 
-## ✨ Features
+| Service | Responsibility |
+|---|---|
+| **api-gateway** | Single entry point `/api/**`, validates JWTs, strips spoofed identity headers, CORS, auth rate limiting, circuit breakers with JSON fallbacks |
+| **user-service** | Sign-up/login (BCrypt + JWT), user administration, roles, bootstrap admin, optional seed file |
+| **product-service** | Products and suppliers (validation, partial updates, referential checks), product events |
+| **inventory-service** | Stock ledger with row locking, restock/reduce/release/adjust, transaction history, sales rate, low-stock/out-of-stock events |
+| **order-service** | Order lifecycle with stock reservation and compensation, customer ownership, follows shipment events |
+| **recommendation-service** | Restock recommendations (urgency, days to stock-out, quantity), top products, recent alerts |
+| **procurement-service** | Purchase orders: draft → approval (segregation of duties) → send → partial/full receipt (restocks inventory); automatic replenishment POs on low stock |
+| **warehouse-service** | Warehouses, per-location stock and bins, capacity/utilization, inter-warehouse transfers |
+| **shipment-service** | Shipments created from confirmed orders, carrier/agent assignment, status state machine with tracking history |
+| **billing-service** | Sales invoices (from orders) and purchase invoices (from received POs), tax, payments, overdue detection, summary |
+| **notification-service** | In-app/email/SMS notifications for every domain event, per user and per role |
+| **scm-common** | Shared library: JWT authentication middleware, `@PreAuthorize` rules, uniform JSON errors, Feign token propagation, Kafka publisher/consumer setup |
 
-### Backend Microservices
-- **Eureka Server** - Service discovery and registration
-- **Product Service** - Product and supplier management
-- **Inventory Service** - Real-time stock tracking with Feign client integration
-- **Order Service** - Order processing and fulfillment
-- **Recommendation Service** - AI-powered stock recommendations
-- **User Service** - Authentication and user management
+### Security model
 
-### Frontend Application
-- **Interactive Dashboard** - Real-time analytics with Recharts
-- **Product Management** - CRUD operations with supplier integration
-- **Inventory Tracking** - Stock levels, restock alerts, low stock monitoring
-- **Order Management** - Place, track, and process orders
-- **Stock Recommendations** - AI-driven restocking suggestions
-- **User Management** - Role-based access control
+* `POST /api/auth/login` returns a signed JWT (HS256, 1 h) carrying the user's role. Passwords are BCrypt
+  hashes; after 5 consecutive failed logins an account is locked for 5 minutes (429).
+* **Two layers of checks:** the gateway rejects missing or invalid tokens, and **every service validates the
+  token again** through the `scm-common` filter. Each endpoint is guarded with `@PreAuthorize`, so a request
+  that reaches a service port directly still needs a valid token and role.
+* **Only the gateway** adds per-IP login rate limiting, CORS for browsers, URL normalisation checks and the
+  refusal of `SERVICE` tokens from outside. That is why `docker-compose.yml` publishes only the frontend (3000)
+  and the gateway (8080); MySQL, Kafka, Redis, Eureka and the service ports are bound to `127.0.0.1` for
+  debugging. Kafka runs without authentication (keep it on a private network), Redis requires
+  `REDIS_PASSWORD`, Eureka requires `EUREKA_USERNAME`/`EUREKA_PASSWORD`, and MySQL's application account
+  only has rights on the `scm_*` schemas.
+* Roles: `ADMIN, MANAGER, PROCUREMENT_OFFICER, WAREHOUSE_STAFF, DELIVERY_AGENT, FINANCE, SUPPLIER, CUSTOMER`
+  (+ `SERVICE` for internal calls). Customers only see their own orders, invoices (sales) and shipments;
+  delivery agents only see the shipments assigned to them; supplier accounts see nothing until an
+  administrator links them to a supplier record (`supplierId`), then only that supplier's purchase orders and
+  purchase invoices. Usernames starting with `SUP-` are reserved, and staff can only place orders for existing
+  customer accounts.
+* Service-to-service calls forward the user's token. System operations (for example stock reservation for a
+  customer's order) use a short-lived `SERVICE` token whose audience is the target service; it is rejected by
+  any other service and by the gateway.
+* Purchase orders follow segregation of duties: nobody (except ADMIN) approves a PO they created, edited or
+  submitted.
 
-## 🛠️ Tech Stack
+### Event flows (Kafka)
 
-### Backend
-- **Framework**: Spring Boot 3.0.2
-- **Language**: Java 17 (compatible with Java 23)
-- **Database**: MySQL 8.0
-- **Service Discovery**: Netflix Eureka
-- **Inter-Service Communication**: OpenFeign
-- **ORM**: Spring Data JPA + Hibernate
-- **Build Tool**: Maven
-- **Caching**: Redis (optional, currently disabled)
+* Order **confirmed** → shipment-service creates a shipment and billing-service creates a sales invoice.
+* Shipment **dispatched** → shipment-service first moves the order to SHIPPED synchronously (so a cancelled
+  order can never be dispatched and a dispatched order can no longer be cancelled); **delivered** →
+  order-service moves the order to DELIVERED (event).
+* Inventory **low stock / out of stock** → procurement-service drafts a replenishment PO, recommendation-service
+  records an alert, and notification-service notifies managers and procurement.
+* PO **received** → billing-service creates a purchase invoice.
+* Product **deleted** → inventory-service removes the stock record.
+* Every event → notification-service.
 
-### Frontend
-- **Framework**: Next.js 15.5.11
-- **Language**: TypeScript 5
-- **Styling**: Tailwind CSS 3.4.19
-- **State Management**: React Hook Form + Zod validation
-- **HTTP Client**: Axios 1.13.4
-- **Charts**: Recharts 3.7.0
-- **UI Components**: Custom components with Lucide icons
+Events are published only after the database transaction commits, and every consumer is idempotent.
+Stock changes made by other services carry an `operationId`: a retried call is applied once, and when the
+outcome of a call is unknown (timeout) the caller voids the whole attempt, so stock can neither leak nor be
+double-counted.
 
-## 📋 Prerequisites
+## Configuration (read first)
 
-Before you begin, ensure you have the following installed:
-
-- **Java JDK 17 or higher** - [Download](https://www.oracle.com/java/technologies/javase/jdk17-archive-downloads.html)
-- **Node.js 18 or later** - [Download](https://nodejs.org/)
-- **MySQL 8.0** - [Download](https://dev.mysql.com/downloads/installer/)
-- **Maven** (optional, wrapper included) - [Download](https://maven.apache.org/download.cgi)
-- **Git** - [Download](https://git-scm.com/downloads)
-
-## 🚀 Installation & Setup
-
-### 1. Clone the Repository
+All configuration lives in **one `.env` file** in the project root (template: `.env.example`, the real file is
+git-ignored). Nothing secret is hardcoded: `JWT_SECRET`, `DB_USERNAME`/`DB_PASSWORD`, `EUREKA_USERNAME`/
+`EUREKA_PASSWORD`, `ADMIN_USERNAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD`, `MYSQL_ROOT_PASSWORD` and `REDIS_PASSWORD`
+have no defaults, and a service (or `docker compose`) refuses to start with a message naming the missing value.
 
 ```bash
-git clone https://github.com/MitanshuDS23/Supply-Chain-Management.git
-cd Supply-Chain-Management
+cp .env.example .env    # then edit the values
 ```
 
-### 2. Database Configuration
+* `docker compose` reads `.env` automatically.
+* Services started with `java -jar` or `mvn spring-boot:run` read it too: each `application.properties` imports
+  `.env` from the working directory or up to two levels above it. Real environment variables win over the file.
+* No user data is built into the code. user-service creates only the bootstrap admin (`ADMIN_*`). To create
+  demo accounts as well, point `SEED_USERS_FILE` at a JSON file such as `infra/seed/demo-users.json`
+  (`/seed/demo-users.json` inside docker), whose accounts are `manager`, `procurement`, `warehouse`, `delivery`,
+  `finance`, `supplier` and `customer` with password `<Name>@123`.
 
-**Create the MySQL database:**
+## Debugging
 
-```sql
-CREATE DATABASE supermarket_supply_chain;
-```
+* Every request gets an `X-Request-Id` at the gateway. All services put it in every log line
+  (`INFO [<requestId>] ...`), forward it on service-to-service calls, return it as a response header and include it
+  as `requestId` in every JSON error body. The UI shows it as `(ref …)` on server errors: search the service
+  logs for that id to find the cause.
+* While Kafka is down, the Kafka clients retry with a backoff of 1 s growing to 30 s instead of logging a
+  reconnect attempt every few milliseconds.
 
-**Update credentials** (if different from defaults):
-- Default username: `mitan`
-- Default password: `root`
-
-Update in all service `application.properties` files:
-```properties
-# Located in each service: src/main/resources/application.properties
-spring.datasource.username=your_username
-spring.datasource.password=your_password
-```
-
-### 3. Set JAVA_HOME Environment Variable
-
-**Windows:**
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Java\jdk-23"
-```
-
-**Linux/Mac:**
-```bash
-export JAVA_HOME=/path/to/your/jdk
-```
-
-### 4. Build All Services
+## Quick start (Docker – everything)
 
 ```bash
+cp .env.example .env    # fill in the secrets first
+docker compose up -d --build
+```
+
+| URL | |
+|---|---|
+| http://localhost:3000 | React app (log in as `ADMIN_USERNAME` / `ADMIN_PASSWORD`) |
+| http://localhost:8080 | API gateway |
+| http://127.0.0.1:8761 | Eureka dashboard (`EUREKA_USERNAME` / `EUREKA_PASSWORD`, loopback only) |
+
+Other settings in `.env`: `SEED_USERS_FILE`, `CORS_ALLOWED_ORIGINS` (the browser origins of the UI, e.g.
+`https://scm.example.com`), `AUTH_RATE_LIMIT_PER_MINUTE`, `CACHE_TYPE`.
+
+* The MySQL variables only take effect when the `mysql-data` volume is first created
+  (`infra/mysql/init/01-scm-databases.sh` then creates the schemas and grants the application account rights
+  on `scm_*` only). To change them later use `ALTER USER`, or recreate the volume with `docker compose down -v`.
+* The frontend container (nginx) has the fixed address `SCM_FRONTEND_IP` (default `172.28.0.10` in the
+  `SCM_SUBNET` network); the gateway trusts `X-Real-IP` / `X-Forwarded-For` only from that address
+  (`AUTH_RATE_LIMIT_TRUSTED_PROXIES`), so login rate limits apply per real client. Change both if
+  `172.28.0.0/24` collides with a network on your host.
+
+## Local development
+
+Prerequisites: JDK 17+, Maven 3.9+ (or the wrapper), Node 18+, Docker (for MySQL/Kafka/Redis), bash (any
+version, including the macOS default) for the helper scripts.
+
+```bash
+# 1. infrastructure
+docker compose up -d mysql kafka redis
+
+# 2. build everything (shared library first – the reactor handles the order)
 cd Supply-Chain-Management-With-Springboot-main
-.\mvnw clean compile
+mvn clean package -DskipTests
+
+# 3a. start everything in the background (logs + pids in ./.run, stop with scripts/stop-all.sh)
+cd .. && scripts/start-all.sh && cd Supply-Chain-Management-With-Springboot-main
+
+# 3b. ...or start services one by one (each in its own terminal, eureka first, gateway last)
+java -jar eureka-server/target/eureka-server-0.0.1-SNAPSHOT.jar
+java -jar user-service/target/user-service-0.0.1-SNAPSHOT.jar
+java -jar product-service/target/product-service-0.0.1-SNAPSHOT.jar
+java -jar inventory-service/target/inventory-service-0.0.1-SNAPSHOT.jar
+java -jar order-service/target/order-service-0.0.1-SNAPSHOT.jar
+java -jar recommendation-service/target/recommendation-service-0.0.1-SNAPSHOT.jar
+java -jar procurement-service/target/procurement-service-0.0.1-SNAPSHOT.jar
+java -jar warehouse-service/target/warehouse-service-0.0.1-SNAPSHOT.jar
+java -jar shipment-service/target/shipment-service-0.0.1-SNAPSHOT.jar
+java -jar billing-service/target/billing-service-0.0.1-SNAPSHOT.jar
+java -jar notification-service/target/notification-service-0.0.1-SNAPSHOT.jar
+java -jar api-gateway/target/api-gateway-0.0.1-SNAPSHOT.jar
+
+# 4. frontend
+cd ../supply-chain-frontend && npm install && npm run dev
 ```
 
-### 5. Start the Services
+Settings are read from `.env` or from environment variables (environment variables win):
 
-**Start services in the following order** (each in a separate terminal):
+* required, no default: `JWT_SECRET`, `DB_USERNAME`, `DB_PASSWORD`, `EUREKA_USERNAME`, `EUREKA_PASSWORD`
+  (and `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` for user-service);
+* addresses, with a default for a local setup: `DB_HOST` (`localhost`), `DB_PORT` (`3306`),
+  `KAFKA_BOOTSTRAP_SERVERS` (`localhost:29092`), `EUREKA_HOST` (`localhost`), `EUREKA_PORT` (`8761`), `PORT`
+  (each service's own port); `EUREKA_URL` replaces the whole Eureka address if you set it;
+* product-service only: `CACHE_TYPE` (`simple` or `redis`), `REDIS_HOST`, `REDIS_PASSWORD`.
 
-#### 5.1 Eureka Server (Service Discovery)
-```bash
-cd Supply-Chain-Management-With-Springboot-main/eureka-server
-..\mvnw spring-boot:run
-```
-✅ **Running at**: http://localhost:8761
+Each service creates its own schema (`scm_user`, `scm_product`, …) on first start.
 
-#### 5.2 Product Service
-```bash
-cd Supply-Chain-Management-With-Springboot-main/product-service
-..\mvnw spring-boot:run
-```
-✅ **Running at**: http://localhost:8081
+On Windows use `scripts\start-all.ps1` and `scripts\stop-all.ps1` instead of the `.sh` scripts.
 
-#### 5.3 Inventory Service
-```bash
-cd Supply-Chain-Management-With-Springboot-main/inventory-service
-..\mvnw spring-boot:run
-```
-✅ **Running at**: http://localhost:8082
-
-#### 5.4 Order Service
-```bash
-cd Supply-Chain-Management-With-Springboot-main/order-service
-..\mvnw spring-boot:run
-```
-✅ **Running at**: http://localhost:8083
-
-#### 5.5 Recommendation Service
-```bash
-cd Supply-Chain-Management-With-Springboot-main/recommendation-service
-..\mvnw spring-boot:run
-```
-✅ **Running at**: http://localhost:8084
-
-#### 5.6 User Service
-```bash
-cd Supply-Chain-Management-With-Springboot-main/user-service
-..\mvnw spring-boot:run
-```
-✅ **Running at**: http://localhost:8085
-
-⏱️ **Wait 30-45 seconds** for all services to register with Eureka.
-
-### 6. Start the Frontend
-
-**In a new terminal:**
+### Calling the API
 
 ```bash
-cd supply-chain-frontend
-
-# Install dependencies (first time only)
-npm install
-
-# Start development server
-npm run dev
+TOKEN=$(curl -s localhost:8080/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"manager","password":"Manager@123"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/products
 ```
 
-✅ **Frontend running at**: http://localhost:3000
+For local testing without user-service, `python3 scripts/dev-token.py <username> <ROLE>` mints a dev token.
 
-## 🔍 Verify Installation
-
-### Check Eureka Dashboard
-Visit **http://localhost:8761** to see all registered services.
-
-You should see:
-- PRODUCT-SERVICE
-- INVENTORY-SERVICE
-- ORDER-SERVICE
-- RECOMMENDATION-SERVICE
-- USER-SERVICE
-
-### Test API Endpoints
+### Tests
 
 ```bash
-# Test Product Service
-curl http://localhost:8081/products
-
-# Test Inventory Service
-curl http://localhost:8082/inventory
-
-# Test Order Service
-curl http://localhost:8083/orders
-
-# Test Recommendation Service
-curl http://localhost:8084/recommendations
-
-# Test User Service
-curl http://localhost:8085/getAllUsers/0/10
+cd Supply-Chain-Management-With-Springboot-main && mvn test                       # unit tests of all modules
+npx newman@6 run postman/collections/00-SCM-E2E-Flow.postman_collection.json \
+  -e postman/environments/SCM-Local.postman_environment.json                     # end-to-end against a running stack
 ```
 
-## 📡 API Documentation
+## Repository layout
 
-### Product Service (Port 8081)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/products` | Get all products (paginated) |
-| POST | `/products` | Create new product |
-| GET | `/products/{id}` | Get product by ID |
-| PUT | `/products/{id}` | Update product |
-| DELETE | `/products/{id}` | Delete product |
-| GET | `/products/category/{category}` | Get products by category |
-| GET | `/products/supplier/{supplierId}` | Get products by supplier |
-| GET | `/products/search?keyword=` | Search products |
-
-### Inventory Service (Port 8082)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/inventory` | Get all inventory |
-| POST | `/inventory` | Create inventory for product |
-| GET | `/inventory/{productId}` | Get inventory by product ID |
-| PUT | `/inventory/restock/{productId}` | Restock product |
-| PUT | `/inventory/reduce/{productId}` | Reduce stock |
-| GET | `/inventory/low-stock` | Get low stock items |
-
-### Order Service (Port 8083)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/orders` | Get all orders |
-| POST | `/orders` | Place new order |
-| GET | `/orders/{id}` | Get order by ID |
-| GET | `/orders/status/{status}` | Get orders by status |
-| PUT | `/orders/{id}/accept` | Accept order |
-| PUT | `/orders/{id}/deliver` | Mark order delivered |
-| DELETE | `/orders/{id}` | Delete order |
-
-### Recommendation Service (Port 8084)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/recommendations` | Get all recommendations |
-| GET | `/recommendations/{productId}` | Get recommendation for product |
-| GET | `/recommendations/alerts` | Get critical alerts |
-| GET | `/recommendations/threshold/{percent}` | Get alerts with threshold |
-
-### User Service (Port 8085)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/addUsers` | Create new user |
-| GET | `/getAllUsers/{pageNo}/{pageSize}` | Get all users |
-| GET | `/getUserById/{id}` | Get user by ID |
-| PUT | `/updatePassword/{id}` | Update password |
-| DELETE | `/deleteUsers/{id}` | Delete user |
-
-## 🏃 Quick Start Script
-
-**Windows PowerShell:**
-
-```powershell
-# Copy this script and save as start-all-services.ps1
-$env:JAVA_HOME = "C:\Program Files\Java\jdk-23"
-
-# Start Eureka Server
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd eureka-server; ..\mvnw spring-boot:run"
-
-Start-Sleep -Seconds 20
-
-# Start all other services
-$services = @("product-service", "inventory-service", "order-service", "recommendation-service", "user-service")
-foreach ($service in $services) {
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd $service; ..\mvnw spring-boot:run"
-    Start-Sleep -Seconds 5
-}
-
-# Start frontend
-Start-Sleep -Seconds 20
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd ..\supply-chain-frontend; npm run dev"
+```
+docs/ARCHITECTURE.md                     contracts: ports, roles, topics, event schemas, endpoints
+postman/                                 Postman collections + environments (see postman/README.md)
+scripts/                                 start-all.sh, stop-all.sh, dev-token.py, generate-postman.py
+infra/mysql/init/01-scm-databases.sh     schemas + scoped grants for the app DB user (docker compose)
+docker-compose.yml                       full stack (infra + services + frontend)
+Supply-Chain-Management-With-Springboot-main/
+  pom.xml                                parent POM (all modules)
+  Dockerfile                             one image recipe for every service (--build-arg MODULE=...)
+  scm-common/                            shared security / error / Kafka library
+  eureka-server/ api-gateway/ user-service/ product-service/ inventory-service/ order-service/
+  recommendation-service/ procurement-service/ warehouse-service/ shipment-service/
+  billing-service/ notification-service/
+supply-chain-frontend/                   React 18 + Vite app
 ```
 
-## 🔧 Configuration
+## Author
 
-### Backend Configuration Files
+**Mitanshu**: [@MitanshuDS23](https://github.com/MitanshuDS23) · [Supply-Chain-Management](https://github.com/MitanshuDS23/Supply-Chain-Management)
 
-Each service has its own `application.properties`:
-
-```properties
-spring.application.name=service-name
-server.port=80XX
-spring.datasource.url=jdbc:mysql://localhost:3306/supermarket_supply_chain
-spring.datasource.username=mitan
-spring.datasource.password=root
-spring.jpa.hibernate.ddl-auto=update
-eureka.client.service-url.defaultZone=http://localhost:8761/eureka/
-```
-
-### Frontend Configuration
-
-Environment variables in `.env.local`:
-
-```env
-NEXT_PUBLIC_PRODUCT_SERVICE_URL=http://localhost:8081
-NEXT_PUBLIC_INVENTORY_SERVICE_URL=http://localhost:8082
-NEXT_PUBLIC_ORDER_SERVICE_URL=http://localhost:8083
-NEXT_PUBLIC_RECOMMENDATION_SERVICE_URL=http://localhost:8084
-NEXT_PUBLIC_USER_SERVICE_URL=http://localhost:8085
-```
-
-## 🐛 Troubleshooting
-
-### Services won't start
-
-**Issue**: `JAVA_HOME` not set  
-**Solution**: Set the environment variable as shown in step 3
-
-**Issue**: MySQL connection refused  
-**Solution**: Ensure MySQL is running and credentials are correct
-
-**Issue**: Port already in use  
-**Solution**: Stop any services running on ports 8081-8085, 8761, or 3000
-
-### Frontend can't connect to backend
-
-**Issue**: CORS errors  
-**Solution**: Backend services are configured for `localhost:3000` and `localhost:3001`
-
-**Issue**: API calls failing  
-**Solution**: Ensure all backend services are running and registered with Eureka
-
-### Eureka shows no services
-
-**Issue**: Services not registering  
-**Solution**: Wait 30-60 seconds for registration. Check that Eureka is running first.
-
-## 📦 Production Build
-
-### Backend
-
-```bash
-cd Supply-Chain-Management-With-Springboot-main
-.\mvnw clean package -DskipTests
-
-# JAR files will be in each service's target/ directory
-```
-
-### Frontend
-
-```bash
-cd supply-chain-frontend
-npm run build
-npm run start
-```
-
-## 🚢 Deployment
-
-### Docker (Recommended)
-
-Create Docker images for each service and deploy using Docker Compose or Kubernetes.
-
-### Cloud Deployment
-
-- **Backend**: Deploy to AWS EC2, Google Cloud, or Azure VMs
-- **Frontend**: Deploy to Vercel, Netlify, or AWS Amplify
-- **Database**: Use managed MySQL (AWS RDS, Google Cloud SQL)
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
-
-## 📄 License
-
-This project is open source and available under the MIT License.
-
-## 👤 Author
-
-**Mitanshu**
-- GitHub: [@MitanshuDS23](https://github.com/MitanshuDS23)
-- Repository: [Supply-Chain-Management](https://github.com/MitanshuDS23/Supply-Chain-Management)
-
-## 🙏 Acknowledgments
-
-- Spring Boot and Spring Cloud for the excellent microservices framework
-- Netflix Eureka for service discovery
-- Next.js team for the amazing React framework
-- All open-source contributors
-
----
-
-## 📊 System Requirements
-
-| Component | Minimum | Recommended |
-|-----------|---------|-------------|
-| RAM | 8 GB | 16 GB |
-| CPU | 4 cores | 8 cores |
-| Storage | 2 GB | 5 GB |
-| Java | JDK 17 | JDK 23 |
-| Node.js | v18 | v20+ |
-| MySQL | 8.0 | 8.0+ |
-
----
-
-**⭐ Star this repository if you find it helpful!**
-
-**🐛 Found a bug? Please create an issue.**
-
-**💡 Have a feature request? Open a discussion!**
+Open source under the MIT License.

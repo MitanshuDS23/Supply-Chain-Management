@@ -47,3 +47,6 @@ build/
 
 # Vercel
 .vercel
+
+# local run directory (scripts/start-all.sh)
+.run/

@@ -1,26 +1,31 @@
 package com.example.springapp.events;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.time.LocalDateTime;
+import java.util.List;
 
+/** The order-events fields used for product popularity (eventType, orderId, items). */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class OrderEvent {
-
-    private EventType eventType;
+    private String eventType;
     private Long orderId;
-    private Long productId;
-    private Integer quantity;
-    private Double totalAmount;
-    private LocalDateTime timestamp;
+    private String customerId;
+    private String status;
+    private List<Item> items;
 
-    public enum EventType {
-        CREATED,
-        CONFIRMED,
-        CANCELLED
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class Item {
+        private Long productId;
+        private String productName;
+        private Integer quantity;
     }
 }

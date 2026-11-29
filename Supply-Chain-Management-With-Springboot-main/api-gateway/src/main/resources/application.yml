@@ -1,0 +1,166 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: api-gateway
+  # Secrets and settings come from environment variables or the project-root .env file (see .env.example).
+  config:
+    import: "${SCM_ENV_IMPORT:optional:file:.env[.properties],optional:file:../.env[.properties],optional:file:../../.env[.properties]}"
+  main:
+    web-application-type: reactive
+  cloud:
+    loadbalancer:
+      cache:
+        ttl: 10s
+    gateway:
+      httpclient:
+        connect-timeout: 3000
+        response-timeout: 30s
+      # CORS is enforced here and only here. The handler mapping answers pre-flights itself and adds the CORS
+      # response headers before any route filter runs; the Origin header is then removed before forwarding (default
+      # filter below), so services never re-run their own CORS check (with their own origin list) on traffic the
+      # gateway already admitted. Allowed origins: CORS_ALLOWED_ORIGINS (comma-separated).
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            allowed-origins: "${security.cors.allowed-origins}"
+            allowed-methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowed-headers: "*"
+            exposed-headers: [Authorization, X-Request-Id, Retry-After]
+            allow-credentials: true
+            max-age: 3600
+      # No DedupeResponseHeader here: it runs after the response is written and throws on circuit-breaker fallbacks.
+      # Duplicate CORS/Vary values are removed before commit by CorsResponseHeaderDedupeGlobalFilter instead.
+      default-filters:
+        - RemoveRequestHeader=Origin
+      # One route per row of docs/ARCHITECTURE.md section 1. /api/<x> is rewritten to /<x> for every
+      # route except /api/auth/** (forwarded unchanged). Each route has its own circuit breaker.
+      routes:
+        - id: user-auth
+          uri: lb://user-service
+          predicates:
+            - Path=/api/auth/**
+          filters:
+            - name: CircuitBreaker
+              args: { name: user-auth, fallbackUri: "forward:/fallback/user-service" }
+        - id: user-service
+          uri: lb://user-service
+          predicates:
+            - Path=/api/users/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: user-service, fallbackUri: "forward:/fallback/user-service" }
+        - id: product-service
+          uri: lb://product-service
+          predicates:
+            - Path=/api/products/**,/api/suppliers/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: product-service, fallbackUri: "forward:/fallback/product-service" }
+        - id: inventory-service
+          uri: lb://inventory-service
+          predicates:
+            - Path=/api/inventory/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: inventory-service, fallbackUri: "forward:/fallback/inventory-service" }
+        - id: order-service
+          uri: lb://order-service
+          predicates:
+            - Path=/api/orders/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: order-service, fallbackUri: "forward:/fallback/order-service" }
+        - id: recommendation-service
+          uri: lb://recommendation-service
+          predicates:
+            - Path=/api/recommendations/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: recommendation-service, fallbackUri: "forward:/fallback/recommendation-service" }
+        - id: procurement-service
+          uri: lb://procurement-service
+          predicates:
+            - Path=/api/purchase-orders/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: procurement-service, fallbackUri: "forward:/fallback/procurement-service" }
+        - id: warehouse-service
+          uri: lb://warehouse-service
+          predicates:
+            - Path=/api/warehouses/**,/api/transfers/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: warehouse-service, fallbackUri: "forward:/fallback/warehouse-service" }
+        - id: shipment-service
+          uri: lb://shipment-service
+          predicates:
+            - Path=/api/shipments/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: shipment-service, fallbackUri: "forward:/fallback/shipment-service" }
+        - id: billing-service
+          uri: lb://billing-service
+          predicates:
+            - Path=/api/invoices/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: billing-service, fallbackUri: "forward:/fallback/billing-service" }
+        - id: notification-service
+          uri: lb://notification-service
+          predicates:
+            - Path=/api/notifications/**
+          filters:
+            - RewritePath=/api/(?<segment>.*), /$\{segment}
+            - name: CircuitBreaker
+              args: { name: notification-service, fallbackUri: "forward:/fallback/notification-service" }
+
+# Shared with every service (scm-common JwtProperties): same secret/issuer, CORS origins.
+security:
+  jwt:
+    secret: ${JWT_SECRET}
+    expiration-ms: ${JWT_EXPIRATION_MS:3600000}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}
+
+gateway:
+  security:
+    reject-service-tokens: ${GATEWAY_REJECT_SERVICE_TOKENS:true}
+  rate-limit:
+    enabled: ${AUTH_RATE_LIMIT_ENABLED:true}
+    requests-per-minute: ${AUTH_RATE_LIMIT_PER_MINUTE:20}
+    paths: /api/auth/login,/api/auth/signup
+    # Comma-separated IPs/CIDRs of reverse proxies (e.g. the frontend nginx) whose X-Real-IP, else right-most
+    # X-Forwarded-For hop, is taken as the client IP. Empty: forwarding headers are ignored, the TCP peer is the client.
+    trusted-proxies: ${AUTH_RATE_LIMIT_TRUSTED_PROXIES:}
+    # Deprecated: true also trusts every peer in 10/8, 172.16/12, 192.168/16, 127/8, ::1 and fc00::/7 as a proxy.
+    trust-forwarded-for: ${AUTH_RATE_LIMIT_TRUST_XFF:false}
+  circuit-breaker:
+    timeout: 35s
+
+eureka:
+  client:
+    service-url:
+      # Eureka requires HTTP Basic (EUREKA_USERNAME / EUREKA_PASSWORD on eureka-server); the user-info of this URL
+      # is sent as the credentials.
+      defaultZone: ${EUREKA_URL:http://${EUREKA_USERNAME}:${EUREKA_PASSWORD}@${EUREKA_HOST:localhost}:${EUREKA_PORT:8761}/eureka/}
+    registry-fetch-interval-seconds: 10
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

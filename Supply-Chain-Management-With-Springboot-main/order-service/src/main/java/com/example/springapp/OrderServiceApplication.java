@@ -5,6 +5,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.cloud.client.discovery.EnableDiscoveryClient;
 import org.springframework.cloud.openfeign.EnableFeignClients;
 
+/** Starts the order-service: customer orders, stock reservation and the order status flow. */
 @SpringBootApplication
 @EnableDiscoveryClient
 @EnableFeignClients

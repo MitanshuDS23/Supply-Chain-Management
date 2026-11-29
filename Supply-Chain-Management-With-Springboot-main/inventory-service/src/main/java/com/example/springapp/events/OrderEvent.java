@@ -1,26 +1,27 @@
 package com.example.springapp.events;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
-import java.time.LocalDateTime;
+import java.math.BigDecimal;
+import java.util.List;
 
-@Data
-@NoArgsConstructor
-@AllArgsConstructor
-public class OrderEvent {
+/** Consumed from {@code order-events} (produced by order-service), logged only. */
+@JsonIgnoreProperties(ignoreUnknown = true)
+public record OrderEvent(
+        String eventType,
+        Long orderId,
+        String customerId,
+        String status,
+        BigDecimal totalAmount,
+        String shippingAddress,
+        List<Item> items,
+        String timestamp) {
 
-    private EventType eventType;
-    private Long orderId;
-    private Long productId;
-    private Integer quantity;
-    private Double totalAmount;
-    private LocalDateTime timestamp;
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Item(Long productId, String productName, Integer quantity, BigDecimal unitPrice) {
+    }
 
-    public enum EventType {
-        CREATED,
-        CONFIRMED,
-        CANCELLED
+    public int itemCount() {
+        return items == null ? 0 : items.size();
     }
 }
