@@ -1,24 +1,32 @@
 package com.example.springapp.events;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+import com.example.springapp.models.Inventory;
+import com.example.springapp.models.TransactionType;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
-@Data
-@NoArgsConstructor
-@AllArgsConstructor
-public class InventoryEvent {
-
-    private EventType eventType;
-    private Long productId;
-    private Integer quantity;
-    private Integer threshold;
-    private LocalDateTime timestamp;
+/**
+ * Payload of topic {@code inventory-events}: {@code quantity} is the stock after the change,
+ * {@code threshold} the reorder level, {@code change} the signed stock delta.
+ */
+public record InventoryEvent(
+        EventType eventType,
+        Long productId,
+        String productName,
+        Integer quantity,
+        Integer threshold,
+        Integer change,
+        TransactionType transactionType,
+        Instant timestamp) {
 
     public enum EventType {
         STOCK_UPDATED,
-        LOW_STOCK_ALERT
+        LOW_STOCK_ALERT,
+        OUT_OF_STOCK
+    }
+
+    public static InventoryEvent of(EventType type, Inventory inventory, int change, TransactionType transactionType) {
+        return new InventoryEvent(type, inventory.getProductId(), inventory.getProductName(),
+                inventory.getCurrentStock(), inventory.getReorderLevel(), change, transactionType, Instant.now());
     }
 }

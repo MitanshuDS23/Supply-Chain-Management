@@ -1,0 +1,341 @@
+{
+  "info": {
+    "_postman_id": "8c5cf572-7529-5de8-b7d1-a8950e7307f3",
+    "name": "SCM - Recommendations",
+    "description": "Recommendations endpoints (through the API gateway). Ids created by other collections are shared through the environment; run 00-SCM-E2E-Flow first for a fully populated environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-login: requests declare their role with \"Authorization: Bearer {{token_<role>}}\".",
+          "const auth = (pm.request.headers.get('Authorization') || '');",
+          "const m = auth.match(/\\{\\{token_(\\w+)\\}\\}/);",
+          "if (m) {",
+          "  const role = m[1], key = 'token_' + role;",
+          "  const tok = pm.environment.get(key);",
+          "  const exp = Number(pm.environment.get(key + '_exp') || 0);",
+          "  if (!tok || Date.now() > exp - 60000) {",
+          "    pm.sendRequest({",
+          "      url: pm.environment.get('baseUrl') + '/api/auth/login',",
+          "      method: 'POST',",
+          "      header: { 'Content-Type': 'application/json' },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        email: pm.environment.get(role + '_username'),",
+          "        password: pm.environment.get(role + '_password') }) }",
+          "    }, (err, res) => {",
+          "      if (err || res.code !== 200) { console.error('Auto-login failed for ' + role, err || res.text()); return; }",
+          "      const j = res.json();",
+          "      pm.environment.set(key, j.token);",
+          "      pm.environment.set(key + '_exp', Date.now() + (Number(j.expiresIn) || 3600) * 1000);",
+          "    });",
+          "  }",
+          "}",
+          "if (!pm.environment.get('runId')) { pm.environment.set('runId', String(Date.now()).slice(-8)); }",
+          "// Eventual consistency (Kafka): retried requests wait 2s between attempts.",
+          "if (Number(pm.environment.get('retry_' + pm.info.requestName) || 0) > 0) { setTimeout(() => {}, 2000); }"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Setup",
+      "item": [
+        {
+          "name": "Start run (fresh runId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"gateway is UP\", () => pm.expect(body.status === 'UP').to.be.ok);"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New unique suffix for names/codes created during this run, so collections can be re-run",
+                  "pm.environment.set('runId', String(Date.now()).slice(-8));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/actuator/health",
+            "description": "Public. Generates a fresh {{runId}} so every run creates uniquely named data."
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 Recommendations",
+      "item": [
+        {
+          "name": "Recommendations include low-stock bread",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"bread recommended\", () => pm.expect(list().some(r => r.productId == pm.environment.get('product2Id'))).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Recommendation for bread",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"fill to capacity (100 - 5)\", () => pm.expect(body.recommendedQuantity === 95).to.be.ok);",
+                  "pm.test(\"urgency set\", () => pm.expect(body.urgencyLevel).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations/{{product2Id}}",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Critical/high alerts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations/alerts",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"at least one\", () => pm.expect(body.total >= 1).to.be.ok);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations/summary",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Top products",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations/top-products?limit=5",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Recent low-stock events",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "const _rk = 'retry_' + pm.info.requestName;",
+                  "const _n = Number(pm.environment.get(_rk) || 0);",
+                  "let _ready = false; try { _ready = !!(list().some(e => e.productId == pm.environment.get('product2Id'))); } catch (e) { _ready = false; }",
+                  "if (!_ready && _n < 15) {",
+                  "  pm.environment.set(_rk, _n + 1);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.environment.unset(_rk);",
+                  "  pm.test('eventually consistent condition reached', () => pm.expect(_ready).to.be.true);",
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_manager}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations/events",
+            "description": "Role: manager"
+          }
+        },
+        {
+          "name": "Customer cannot read recommendations -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _txt = pm.response.text();",
+                  "let body = {}; try { body = _txt ? JSON.parse(_txt) : {}; } catch (e) { body = {}; }",
+                  "const one = (k) => (body && body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) ? body[k] : body;",
+                  "const list = () => Array.isArray(body) ? body : (body && Array.isArray(body.content) ? body.content : []);",
+                  "pm.test('status is 403', () => pm.expect(pm.response.code).to.be.oneOf([403]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_customer}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/recommendations",
+            "description": "Role: customer"
+          }
+        }
+      ]
+    }
+  ]
+}

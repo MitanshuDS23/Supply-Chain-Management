@@ -1,8 +1,14 @@
-import { createContext, useContext, useCallback, useState } from 'react'
+import { createContext, useContext, useCallback, useMemo, useState } from 'react'
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react'
 
 const ToastContext = createContext(null)
-let idSeq = 0
+
+// Counter that gives every toast its own id.
+let lastToastId = 0
+
+// How long a toast stays on screen. Errors (often with field errors) stay a little longer.
+const TOAST_MS = 4200
+const ERROR_TOAST_MS = 7000
 
 const icons = {
   success: <CheckCircle2 size={18} color="var(--success)" />,
@@ -13,32 +19,50 @@ const icons = {
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([])
 
-  const dismiss = useCallback((id) => setToasts((t) => t.filter((x) => x.id !== id)), [])
+  const dismiss = useCallback((id) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id))
+  }, [])
 
+  // Shows a toast and removes it again after a few seconds.
   const push = useCallback((type, title, msg) => {
-    const id = ++idSeq
-    setToasts((t) => [...t, { id, type, title, msg }])
-    setTimeout(() => dismiss(id), 4200)
+    lastToastId += 1
+    const id = lastToastId
+    setToasts((current) => {
+      // Identical toasts already on screen (e.g. parallel failures with one cause) are shown once.
+      const alreadyShown = current.some(
+        (toast) => toast.type === type && toast.title === title && toast.msg === msg,
+      )
+      if (alreadyShown) return current
+      // Keep the last four toasts and add the new one.
+      return [...current.slice(-4), { id, type, title, msg }]
+    })
+    setTimeout(() => dismiss(id), type === 'error' ? ERROR_TOAST_MS : TOAST_MS)
   }, [dismiss])
 
-  const api = {
+  // Stable identity so consumers can safely list it in hook dependencies.
+  const api = useMemo(() => ({
     success: (title, msg) => push('success', title, msg),
     error: (title, msg) => push('error', title, msg),
     info: (title, msg) => push('info', title, msg),
-  }
+  }), [push])
 
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div className="toast-wrap">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.type}`}>
-            <div style={{ marginTop: 1 }}>{icons[t.type]}</div>
-            <div style={{ flex: 1 }}>
-              <div className="t-title">{t.title}</div>
-              {t.msg && <div className="t-msg">{t.msg}</div>}
+      <div className="toast-wrap" role="status" aria-live="polite">
+        {toasts.map((toast) => (
+          <div key={toast.id} className={`toast ${toast.type}`}>
+            <div style={{ marginTop: 1 }}>{icons[toast.type]}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="t-title">{toast.title}</div>
+              {toast.msg && <div className="t-msg">{toast.msg}</div>}
             </div>
-            <button className="btn btn-ghost btn-icon btn-sm" onClick={() => dismiss(t.id)} style={{ margin: -4 }}>
+            <button
+              className="btn btn-ghost btn-icon btn-sm"
+              onClick={() => dismiss(toast.id)}
+              style={{ margin: -4 }}
+              aria-label="Dismiss"
+            >
               <X size={14} />
             </button>
           </div>
@@ -48,4 +72,6 @@ export function ToastProvider({ children }) {
   )
 }
 
-export const useToast = () => useContext(ToastContext)
+export function useToast() {
+  return useContext(ToastContext)
+}

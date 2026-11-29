@@ -1,10 +1,18 @@
 package com.example.springapp.models;
 
 import lombok.AllArgsConstructor;
+import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+/**
+ * Restocking recommendation (contract JSON). {@code daysUntilStockout} is
+ * {@link com.example.springapp.service.RecommendationCalculator#NO_STOCKOUT_FORECAST} (999) when there is no
+ * sales history to forecast from (or the forecast is 999 days or more); {@code dailySalesRate} is the rate
+ * actually used: the 30-day sales rate from inventory-service, else the configured average daily consumption.
+ */
 @Data
+@Builder
 @NoArgsConstructor
 @AllArgsConstructor
 public class StockRecommendation {
@@ -12,90 +20,11 @@ public class StockRecommendation {
     private String productName;
     private Integer currentStock;
     private Integer reorderLevel;
+    private Integer maxCapacity;
     private Integer recommendedQuantity;
-    private String urgencyLevel; // CRITICAL, HIGH, MEDIUM
+    private UrgencyLevel urgencyLevel;
     private String supplierId;
     private String supplierName;
     private Integer daysUntilStockout;
     private Double dailySalesRate;
-
-    public Long getProductId() {
-        return productId;
-    }
-
-    public void setProductId(Long productId) {
-        this.productId = productId;
-    }
-
-    public String getProductName() {
-        return productName;
-    }
-
-    public void setProductName(String productName) {
-        this.productName = productName;
-    }
-
-    public Integer getCurrentStock() {
-        return currentStock;
-    }
-
-    public void setCurrentStock(Integer currentStock) {
-        this.currentStock = currentStock;
-    }
-
-    public Integer getReorderLevel() {
-        return reorderLevel;
-    }
-
-    public void setReorderLevel(Integer reorderLevel) {
-        this.reorderLevel = reorderLevel;
-    }
-
-    public Integer getRecommendedQuantity() {
-        return recommendedQuantity;
-    }
-
-    public void setRecommendedQuantity(Integer recommendedQuantity) {
-        this.recommendedQuantity = recommendedQuantity;
-    }
-
-    public String getUrgencyLevel() {
-        return urgencyLevel;
-    }
-
-    public void setUrgencyLevel(String urgencyLevel) {
-        this.urgencyLevel = urgencyLevel;
-    }
-
-    public String getSupplierId() {
-        return supplierId;
-    }
-
-    public void setSupplierId(String supplierId) {
-        this.supplierId = supplierId;
-    }
-
-    public String getSupplierName() {
-        return supplierName;
-    }
-
-    public void setSupplierName(String supplierName) {
-        this.supplierName = supplierName;
-    }
-
-    public Integer getDaysUntilStockout() {
-        return daysUntilStockout;
-    }
-
-    public void setDaysUntilStockout(Integer daysUntilStockout) {
-        this.daysUntilStockout = daysUntilStockout;
-    }
-
-    public Double getDailySalesRate() {
-        return dailySalesRate;
-    }
-
-    public void setDailySalesRate(Double dailySalesRate) {
-        this.dailySalesRate = dailySalesRate;
-    }
 }

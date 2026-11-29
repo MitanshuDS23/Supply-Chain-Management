@@ -14,18 +14,29 @@
 	<name>supply-chain-parent</name>
 	<description>Parent POM for Supply Chain Management Microservices</description>
 	<modules>
+		<module>scm-common</module>
 		<module>eureka-server</module>
+		<module>api-gateway</module>
+		<module>user-service</module>
 		<module>product-service</module>
 		<module>inventory-service</module>
 		<module>order-service</module>
 		<module>recommendation-service</module>
-		<module>user-service</module>
+		<module>procurement-service</module>
+		<module>warehouse-service</module>
+		<module>shipment-service</module>
+		<module>billing-service</module>
+		<module>notification-service</module>
 	</modules>
 	<properties>
 		<java.version>17</java.version>
 		<spring-cloud.version>2022.0.1</spring-cloud.version>
 		<lombok.version>1.18.34</lombok.version>
 		<spring-kafka.version>3.0.2</spring-kafka.version>
+		<jjwt.version>0.11.5</jjwt.version>
+		<spring-boot.repackage.skip>false</spring-boot.repackage.skip>
+		<!-- Mockito's Byte Buddy from Boot 3.0.2 (1.12.x) cannot instrument JDK 21+ classes -->
+		<byte-buddy.version>1.14.18</byte-buddy.version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -37,6 +48,11 @@
 				<scope>import</scope>
 			</dependency>
 			<dependency>
+				<groupId>com.example</groupId>
+				<artifactId>scm-common</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
 				<groupId>org.springframework.kafka</groupId>
 				<artifactId>spring-kafka</artifactId>
 				<version>${spring-kafka.version}</version>
@@ -46,12 +62,25 @@
 	<build>
 		<plugins>
 			<plugin>
+				<!-- Makes every service jar executable (java -jar). Skipped for scm-common and this parent. -->
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+				<configuration>
+					<excludes>
+						<exclude>
+							<groupId>org.projectlombok</groupId>
+							<artifactId>lombok</artifactId>
+						</exclude>
+					</excludes>
+				</configuration>
+			</plugin>
+			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>
 				<version>3.11.0</version>
 				<configuration>
-					<source>17</source>
-					<target>17</target>
+					<!-- "release" also checks that only Java 17 APIs are used, whatever newer JDK does the build -->
+					<release>17</release>
 					<annotationProcessorPaths>
 						<path>
 							<groupId>org.projectlombok</groupId>
@@ -59,6 +88,27 @@
 							<version>${lombok.version}</version>
 						</path>
 					</annotationProcessorPaths>
+				</configuration>
+			</plugin>
+			<plugin>
+				<!-- Tests never read a developer's .env: they get these test-only values instead (production config has
+				     no defaults for secrets, see .env.example). -->
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<systemPropertyVariables>
+						<SCM_ENV_IMPORT>optional:file:target/no-env-file-in-tests[.properties]</SCM_ENV_IMPORT>
+						<JWT_SECRET>test-only-jwt-secret-for-unit-tests-0123456789</JWT_SECRET>
+						<DB_USERNAME>test</DB_USERNAME>
+						<DB_PASSWORD>test</DB_PASSWORD>
+						<EUREKA_USERNAME>test</EUREKA_USERNAME>
+						<EUREKA_PASSWORD>test</EUREKA_PASSWORD>
+						<ADMIN_USERNAME>admin</ADMIN_USERNAME>
+						<ADMIN_EMAIL>admin@example.test</ADMIN_EMAIL>
+						<ADMIN_PASSWORD>Test-Admin@123</ADMIN_PASSWORD>
+						<KAFKA_BOOTSTRAP_SERVERS>localhost:29092</KAFKA_BOOTSTRAP_SERVERS>
+						<CORS_ALLOWED_ORIGINS>http://localhost:3000</CORS_ALLOWED_ORIGINS>
+					</systemPropertyVariables>
 				</configuration>
 			</plugin>
 		</plugins>

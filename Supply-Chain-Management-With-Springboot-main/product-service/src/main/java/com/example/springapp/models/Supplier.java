@@ -1,91 +1,86 @@
 package com.example.springapp.models;
 
-import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+import jakarta.persistence.Version;
+import lombok.AccessLevel;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
+import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
+import org.springframework.data.domain.Persistable;
 
+/**
+ * A supplier (table "suppliers"). Its id is a text we choose ourselves, for example SUP-1001.
+ *
+ * <p>Because we set the id ourselves, Spring Data cannot tell a new supplier from an existing one and would
+ * overwrite an existing row with the same id. {@link Persistable#isNew()} tells it: a supplier made with
+ * {@link #newSupplier} is new and is always inserted.
+ *
+ * <p>{@code @Version} protects against lost updates, as in {@link Product}.
+ */
 @Entity
 @Table(name = "suppliers")
+@DynamicUpdate
+@Getter
+@Setter
 @NoArgsConstructor
-@AllArgsConstructor
-public class Supplier {
+public class Supplier implements Persistable<String> {
 
     @Id
-    @Column(name = "id")
+    @Column(length = 50)
     private String id;
 
-    @Column(name = "name", nullable = false)
+    @Column(nullable = false)
     private String name;
 
     @Column(name = "contact_person")
     private String contactPerson;
 
-    @Column(name = "email")
     private String email;
 
-    @Column(name = "phone")
+    @Column(length = 50)
     private String phone;
 
-    @Column(name = "address", length = 500)
+    @Column(length = 500)
     private String address;
 
-    @Column(name = "rating")
     private Double rating;
 
-    // Manual Getters and Setters
-    public String getId() {
-        return id;
+    /** Optimistic-lock version, managed by Hibernate; existing rows get 0 from the column default. */
+    @Version
+    @Column(nullable = false, columnDefinition = "bigint not null default 0")
+    @Setter(AccessLevel.NONE)
+    private long version;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private boolean newEntity;
+
+    /** A supplier that has not been stored yet; {@code save()} will persist (INSERT) it. */
+    public static Supplier newSupplier(String id) {
+        Supplier supplier = new Supplier();
+        supplier.id = id;
+        supplier.newEntity = true;
+        return supplier;
     }
 
-    public void setId(String id) {
-        this.id = id;
+    @Override
+    @JsonIgnore
+    public boolean isNew() {
+        return newEntity;
     }
 
-    public String getName() {
-        return name;
-    }
-
-    public void setName(String name) {
-        this.name = name;
-    }
-
-    public String getContactPerson() {
-        return contactPerson;
-    }
-
-    public void setContactPerson(String contactPerson) {
-        this.contactPerson = contactPerson;
-    }
-
-    public String getEmail() {
-        return email;
-    }
-
-    public void setEmail(String email) {
-        this.email = email;
-    }
-
-    public String getPhone() {
-        return phone;
-    }
-
-    public void setPhone(String phone) {
-        this.phone = phone;
-    }
-
-    public String getAddress() {
-        return address;
-    }
-
-    public void setAddress(String address) {
-        this.address = address;
-    }
-
-    public Double getRating() {
-        return rating;
-    }
-
-    public void setRating(Double rating) {
-        this.rating = rating;
+    @PostLoad
+    @PostPersist
+    void markStored() {
+        newEntity = false;
     }
 }

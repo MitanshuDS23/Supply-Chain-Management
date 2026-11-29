@@ -1,0 +1,337 @@
+# Full Supply Chain Management platform.
+#
+#   docker compose up -d --build            # everything (infra + 12 services + frontend)
+#   docker compose up -d mysql kafka redis  # infrastructure only (run services from IDE / mvn)
+#
+# Frontend: http://localhost:3000   API gateway: http://localhost:8080   Eureka: http://localhost:8761 (loopback only)
+# Secrets have no defaults: create .env next to this file first (cp .env.example .env) and fill in JWT_SECRET,
+# ADMIN_*, MYSQL_ROOT_PASSWORD, DB_USERNAME, DB_PASSWORD, EUREKA_*, REDIS_PASSWORD. Compose stops if one is missing.
+#
+# Only the frontend (3000) and the API gateway (8080) listen on all interfaces. Everything else (MySQL, Kafka,
+# Redis, Eureka and the individual services) is bound to 127.0.0.1 for local debugging only: Kafka and the
+# services' own ports have no gateway in front of them (no rate limiting, no SERVICE-token filtering).
+
+x-service-env: &service-env
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_USERNAME: ${DB_USERNAME:?set DB_USERNAME in .env (see .env.example)}
+  DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env (see .env.example)}
+  EUREKA_URL: http://${EUREKA_USERNAME:?set EUREKA_USERNAME in .env (see .env.example)}:${EUREKA_PASSWORD:?set EUREKA_PASSWORD in .env (see .env.example)}@eureka-server:8761/eureka/
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  # browser origins allowed by the gateway (and by services when called directly)
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3001}
+  SECURITY_CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3001}
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (see .env.example)}
+  JAVA_OPTS: -XX:MaxRAMPercentage=75 -Xss512k
+
+x-healthcheck: &healthcheck
+  interval: 15s
+  timeout: 5s
+  retries: 20
+  start_period: 40s
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  mysql:
+    image: mysql:8.0
+    container_name: scm-mysql
+    restart: unless-stopped
+    # These take effect only when the mysql-data volume is first initialised. Afterwards change them with
+    # ALTER USER, or recreate the volume (docker compose down -v).
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env (see .env.example)}
+      MYSQL_ROOT_HOST: localhost            # root only from inside the container
+      MYSQL_USER: ${DB_USERNAME:?set DB_USERNAME in .env (see .env.example)}      # application account, privileges on the scm_* schemas only
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env (see .env.example)}
+    ports: ["127.0.0.1:3306:3306"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./infra/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP probe: the temporary init server runs with --skip-networking, so this only passes once the real
+      # server accepts connections. mysqladmin ping succeeds even when access is denied.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: scm-kafka
+    restart: unless-stopped
+    # PLAINTEXT without authentication: the host listener is bound to loopback for local development only.
+    ports: ["127.0.0.1:29092:29092"]
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-oewW33sgSviuQOpW86RUVg}
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: scm-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (see .env.example)}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # ---------------------------------------------------------------- platform
+  eureka-server:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: eureka-server } }
+    image: scm/eureka-server
+    container_name: scm-eureka
+    restart: unless-stopped
+    ports: ["127.0.0.1:8761:8761"]
+    environment:
+      EUREKA_USERNAME: ${EUREKA_USERNAME:?set EUREKA_USERNAME in .env (see .env.example)}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?set EUREKA_PASSWORD in .env (see .env.example)}
+      JAVA_OPTS: -XX:MaxRAMPercentage=75 -Xss512k
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8761/actuator/health"]
+
+  api-gateway:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: api-gateway } }
+    image: scm/api-gateway
+    container_name: scm-api-gateway
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    environment:
+      <<: *service-env
+      AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-20}
+      # Only the nginx container (fixed address below) may report the client IP via X-Real-IP/X-Forwarded-For.
+      AUTH_RATE_LIMIT_TRUSTED_PROXIES: ${SCM_FRONTEND_IP:-172.28.0.10}
+    # the only service on both networks: it bridges the internet-facing frontend and the backend
+    networks: [default, edge]
+    depends_on:
+      eureka-server: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8080/actuator/health"]
+
+  user-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: user-service } }
+    image: scm/user-service
+    container_name: scm-user-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8085:8085"]
+    environment:
+      <<: *service-env
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME in .env (see .env.example)}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL in .env (see .env.example)}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env (see .env.example)}
+      # optional accounts to create at start-up, e.g. SEED_USERS_FILE=/seed/demo-users.json
+      SEED_USERS_FILE: ${SEED_USERS_FILE:-}
+    volumes:
+      - ./infra/seed:/seed:ro
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8085/actuator/health"]
+
+  product-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: product-service } }
+    image: scm/product-service
+    container_name: scm-product-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8081:8081"]
+    environment:
+      <<: *service-env
+      CACHE_TYPE: ${CACHE_TYPE:-simple}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (see .env.example)}
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8081/actuator/health"]
+
+  inventory-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: inventory-service } }
+    image: scm/inventory-service
+    container_name: scm-inventory-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8082:8082"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8082/actuator/health"]
+
+  order-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: order-service } }
+    image: scm/order-service
+    container_name: scm-order-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8083:8083"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/actuator/health"]
+
+  recommendation-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: recommendation-service } }
+    image: scm/recommendation-service
+    container_name: scm-recommendation-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8084:8084"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8084/actuator/health"]
+
+  procurement-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: procurement-service } }
+    image: scm/procurement-service
+    container_name: scm-procurement-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8086:8086"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8086/actuator/health"]
+
+  warehouse-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: warehouse-service } }
+    image: scm/warehouse-service
+    container_name: scm-warehouse-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8087:8087"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8087/actuator/health"]
+
+  shipment-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: shipment-service } }
+    image: scm/shipment-service
+    container_name: scm-shipment-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8088:8088"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8088/actuator/health"]
+
+  billing-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: billing-service } }
+    image: scm/billing-service
+    container_name: scm-billing-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8089:8089"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8089/actuator/health"]
+
+  notification-service:
+    build: { context: ./Supply-Chain-Management-With-Springboot-main, args: { MODULE: notification-service } }
+    image: scm/notification-service
+    container_name: scm-notification-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:8090:8090"]
+    environment:
+      <<: *service-env
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -fs http://localhost:8090/actuator/health"]
+
+  # ---------------------------------------------------------------- frontend
+  frontend:
+    build: { context: ./supply-chain-frontend }
+    image: scm/frontend
+    container_name: scm-frontend
+    restart: unless-stopped
+    ports: ["3000:80"]
+    # edge network only: the internet-facing nginx reaches the gateway and nothing else (no Kafka, MySQL, Redis)
+    networks:
+      edge:
+        ipv4_address: ${SCM_FRONTEND_IP:-172.28.0.10}
+    depends_on:
+      api-gateway: { condition: service_healthy }
+
+networks:
+  # backend: every service, MySQL, Kafka, Redis and Eureka (the frontend is not attached)
+  default:
+    ipam:
+      config:
+        - subnet: ${SCM_BACKEND_SUBNET:-172.28.1.0/24}
+  # internet-facing: the nginx frontend and the api-gateway only
+  edge:
+    ipam:
+      config:
+        - subnet: ${SCM_SUBNET:-172.28.0.0/24}
+          # dynamic addresses come from the upper half, so the frontend's fixed address never collides
+          ip_range: ${SCM_DYNAMIC_IP_RANGE:-172.28.0.128/25}
+
+volumes:
+  mysql-data:
+  kafka-data:
