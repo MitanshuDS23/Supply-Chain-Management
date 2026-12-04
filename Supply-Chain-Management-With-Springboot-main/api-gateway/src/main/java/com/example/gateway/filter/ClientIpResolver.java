@@ -15,48 +15,49 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Finds the client IP of a request (used as the rate-limit key and in the access log).
- *
- * <p>Anyone can write an {@code X-Real-IP} or {@code X-Forwarded-For} header, so these headers are believed
- * only when the request comes straight from one of the configured trusted proxies (for example the frontend
- * nginx). Then the client is {@code X-Real-IP} if it holds an IP address, else the right-most
- * {@code X-Forwarded-For} element (the one the trusted proxy added). In every other case the address of the
- * TCP connection is the client. Values that are not IP addresses are ignored; no DNS lookups are made.
+ * Finds the client IP (the rate-limit key, also in the access log). Anyone can write X-Real-IP / X-Forwarded-For,
+ * so they count only from a trusted proxy (for example the frontend nginx): X-Real-IP first, else the right-most
+ * X-Forwarded-For entry (the one the proxy added). Otherwise the TCP peer is the client. Only IP addresses count;
+ * no DNS lookups are made.
  */
 public final class ClientIpResolver {
 
     public static final String X_REAL_IP = "X-Real-IP";
     public static final String X_FORWARDED_FOR = "X-Forwarded-For";
 
-    /** What the deprecated {@code gateway.rate-limit.trust-forwarded-for=true} trusts: private and loopback networks. */
+    /** Trusted by the deprecated gateway.rate-limit.trust-forwarded-for=true. */
     public static final List<String> PRIVATE_NETWORKS = List.of(
             "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7");
 
+    /** For example 203.0.113.5 (ipv4() checks that each number is 0-255). */
     private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(?:\\.\\d{1,3}){3}");
+    /** For example 203.0.113.5:443; group 1 is the address. */
     private static final Pattern IPV4_WITH_PORT = Pattern.compile("(\\d{1,3}(?:\\.\\d{1,3}){3}):\\d{1,5}");
     /** Hex digits, ':' and '.' only, starting with a hex digit or ':' so InetAddress never treats it as a host name. */
     private static final Pattern IPV6 = Pattern.compile("[0-9A-Fa-f:][0-9A-Fa-f:.]*");
+    /** For example [2001:db8::1]:443 (the port is optional); group 1 is the address. */
     private static final Pattern BRACKETED = Pattern.compile("\\[([0-9A-Fa-f:.]+)](?::\\d{1,5})?");
+    /** No IP address is this long: longer text is refused right away. */
     private static final int MAX_LITERAL_LENGTH = 64;
 
-    private final List<String> trustedSpecs;
-    private final List<Cidr> trustedProxies;
+    private final List<String> trustedProxyTexts;
+    private final List<Cidr> trustedProxyRanges;
 
-    /** @param trustedProxies IP addresses or CIDR ranges, e.g. {@code 172.28.0.10}, {@code 10.0.0.0/8}, {@code fd00::/8} */
+    /** @param trustedProxies IP addresses or CIDR ranges, for example 172.28.0.10, 10.0.0.0/8 or fd00::/8 */
     public ClientIpResolver(Collection<String> trustedProxies) {
-        List<String> specs = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
         List<Cidr> ranges = new ArrayList<>();
         for (String entry : trustedProxies) {
             if (entry != null && !entry.isBlank()) {
                 ranges.add(Cidr.parse(entry.trim()));
-                specs.add(entry.trim());
+                texts.add(entry.trim());
             }
         }
-        this.trustedSpecs = List.copyOf(specs);
-        this.trustedProxies = List.copyOf(ranges);
+        this.trustedProxyTexts = List.copyOf(texts);
+        this.trustedProxyRanges = List.copyOf(ranges);
     }
 
-    /** The configured proxies, plus the private and loopback networks if {@code trustPrivateNetworks} is set. */
+    /** Adds the private and loopback networks when trustPrivateNetworks is true. */
     public static ClientIpResolver of(Collection<String> trustedProxies, boolean trustPrivateNetworks) {
         List<String> all = new ArrayList<>(trustedProxies);
         if (trustPrivateNetworks) {
@@ -65,18 +66,17 @@ public final class ClientIpResolver {
         return new ClientIpResolver(all);
     }
 
-    /** Forwarding headers are ignored: the TCP peer is always the client. */
+    /** The TCP peer is always the client. */
     public static ClientIpResolver trustingNobody() {
         return new ClientIpResolver(List.of());
     }
 
     public boolean hasTrustedProxies() {
-        return !trustedProxies.isEmpty();
+        return !trustedProxyRanges.isEmpty();
     }
 
-    /** The trusted proxies as configured (addresses and CIDR ranges). */
     public List<String> trustedProxies() {
-        return trustedSpecs;
+        return trustedProxyTexts;
     }
 
     public String resolve(ServerHttpRequest request) {
@@ -99,7 +99,7 @@ public final class ClientIpResolver {
 
     boolean isTrustedProxy(InetAddress address) {
         byte[] bytes = normalized(address);
-        for (Cidr range : trustedProxies) {
+        for (Cidr range : trustedProxyRanges) {
             if (range.contains(bytes)) {
                 return true;
             }
@@ -107,25 +107,29 @@ public final class ClientIpResolver {
         return false;
     }
 
-    /** X-Real-IP if it is an IP address, else the right-most X-Forwarded-For element if that is one, else null. */
     static InetAddress forwardedClient(HttpHeaders headers) {
         InetAddress realIp = parseAddress(rightMost(headers.get(X_REAL_IP)));
-        return realIp != null ? realIp : parseAddress(rightMost(headers.get(X_FORWARDED_FOR)));
+        if (realIp != null) {
+            return realIp;
+        }
+        return parseAddress(rightMost(headers.get(X_FORWARDED_FOR)));
     }
 
-    /** Last comma-separated element of the last header line (a proxy appends its hop at the end). */
+    /** A proxy appends its hop at the end of the last line. */
     private static String rightMost(List<String> values) {
         if (values == null || values.isEmpty()) {
             return null;
         }
-        String last = values.get(values.size() - 1);
-        return last == null ? null : last.substring(last.lastIndexOf(',') + 1);
+        String lastLine = values.get(values.size() - 1);
+        if (lastLine == null) {
+            return null;
+        }
+        // No comma: lastIndexOf gives -1, so the whole line is returned.
+        int lastComma = lastLine.lastIndexOf(',');
+        return lastLine.substring(lastComma + 1);
     }
 
-    /**
-     * Parses an IPv4 or IPv6 literal, optionally bracketed and/or with a port ({@code 1.2.3.4:5678},
-     * {@code [2001:db8::1]:443}). Returns null for anything else; never resolves host names.
-     */
+    /** An IPv4 or IPv6 address, maybe with brackets and/or a port; null for anything else (no DNS lookup). */
     static InetAddress parseAddress(String raw) {
         if (raw == null) {
             return null;
@@ -134,7 +138,7 @@ public final class ClientIpResolver {
         if (text.isEmpty() || text.length() > MAX_LITERAL_LENGTH) {
             return null;
         }
-        // Drop the brackets and/or the port: "[2001:db8::1]:443" -> "2001:db8::1", "1.2.3.4:5678" -> "1.2.3.4"
+        // "[2001:db8::1]:443" -> "2001:db8::1", "1.2.3.4:5678" -> "1.2.3.4"
         Matcher bracketed = BRACKETED.matcher(text);
         Matcher ipv4WithPort = IPV4_WITH_PORT.matcher(text);
         if (bracketed.matches()) {
@@ -150,12 +154,12 @@ public final class ClientIpResolver {
         if (IPV4.matcher(text).matches()) {
             return ipv4(text);
         }
-        boolean looksLikeIpv6 = text.indexOf(':') >= 0 && IPV6.matcher(text).matches();
+        boolean looksLikeIpv6 = text.contains(":") && IPV6.matcher(text).matches();
         if (!looksLikeIpv6) {
             return null;
         }
         try {
-            return InetAddress.getByName(text); // a literal: no DNS lookup (it starts with a hex digit or ':')
+            return InetAddress.getByName(text); // a literal, so no DNS lookup
         } catch (UnknownHostException | IllegalArgumentException e) {
             return null;
         }
@@ -178,7 +182,7 @@ public final class ClientIpResolver {
         }
     }
 
-    /** Address bytes, with IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) reduced to their IPv4 form. */
+    /** IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) become their 4 IPv4 bytes. */
     private static byte[] normalized(InetAddress address) {
         byte[] bytes = address.getAddress();
         if (address instanceof Inet6Address && bytes.length == 16 && isIpv4Mapped(bytes)) {
@@ -196,7 +200,10 @@ public final class ClientIpResolver {
         return bytes[10] == (byte) 0xff && bytes[11] == (byte) 0xff;
     }
 
-    /** An IPv4 or IPv6 network; a plain address is a /32 or /128. */
+    /**
+     * An IP range (CIDR), for example 10.0.0.0/8: every address whose first 8 bits are those of 10.0.0.0.
+     * A plain address is a range of one (/32 for IPv4, /128 for IPv6).
+     */
     private static final class Cidr {
         private final byte[] network;
         private final int prefixLength;
@@ -207,24 +214,34 @@ public final class ClientIpResolver {
         }
 
         static Cidr parse(String spec) {
+            // "10.0.0.0/8" -> address "10.0.0.0" and prefix "8"
             int slash = spec.indexOf('/');
-            String addressPart = slash >= 0 ? spec.substring(0, slash) : spec;
+            String addressPart = spec;
+            if (slash >= 0) {
+                addressPart = spec.substring(0, slash);
+            }
             if (addressPart.startsWith("[") && addressPart.endsWith("]")) {
                 addressPart = addressPart.substring(1, addressPart.length() - 1);
             }
-            InetAddress address = addressPart.length() <= MAX_LITERAL_LENGTH ? parseLiteral(addressPart) : null;
+            InetAddress address = null;
+            if (addressPart.length() <= MAX_LITERAL_LENGTH) {
+                address = parseLiteral(addressPart);
+            }
             if (address == null) {
                 throw invalid(spec);
             }
             byte[] bytes = normalized(address);
             int maxPrefix = bytes.length * 8;
-            int prefix = maxPrefix;
-            if (slash >= 0) {
-                String bits = spec.substring(slash + 1);
-                if (!bits.matches("\\d{1,3}") || Integer.parseInt(bits) > maxPrefix) {
-                    throw invalid(spec);
-                }
-                prefix = Integer.parseInt(bits);
+            if (slash < 0) {
+                return new Cidr(bytes, maxPrefix);
+            }
+            String prefixText = spec.substring(slash + 1);
+            if (!prefixText.matches("\\d{1,3}")) {
+                throw invalid(spec);
+            }
+            int prefix = Integer.parseInt(prefixText);
+            if (prefix > maxPrefix) {
+                throw invalid(spec);
             }
             return new Cidr(bytes, prefix);
         }
@@ -238,6 +255,7 @@ public final class ClientIpResolver {
             if (address.length != network.length) {
                 return false;
             }
+            // Example /12: the whole first byte, then the top 4 bits of the second byte.
             int fullBytes = prefixLength / 8;
             for (int i = 0; i < fullBytes; i++) {
                 if (address[i] != network[i]) {
@@ -248,6 +266,7 @@ public final class ClientIpResolver {
             if (remainingBits == 0) {
                 return true;
             }
+            // For 4 bits the mask is 11110000.
             int mask = (0xFF << (8 - remainingBits)) & 0xFF;
             return (address[fullBytes] & mask) == (network[fullBytes] & mask);
         }

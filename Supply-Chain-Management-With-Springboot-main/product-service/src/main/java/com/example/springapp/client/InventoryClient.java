@@ -6,9 +6,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
 /**
- * Internal call to inventory-service. Uses a SERVICE token: the catalog user (MANAGER /
- * PROCUREMENT_OFFICER) is authorized here, but provisioning stock records is a system operation
- * that requires INVENTORY_WRITE downstream.
+ * Creates the stock record of a new product. The endpoint is internal (SERVICE or ADMIN only), so
+ * product-service sends its own SERVICE token instead of the user's.
  */
 @FeignClient(name = "inventory-service", configuration = ServiceAuthFeignConfiguration.class)
 public interface InventoryClient {

@@ -16,6 +16,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.validation.FieldError;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -31,12 +32,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Turns exceptions into the same JSON error body in every service:
- * {@code {timestamp, status, error, message, path, requestId, [fieldErrors]}}.
- *
- * <p>Services just throw an exception (for example {@link ResourceNotFoundException}); the matching method here
- * decides the HTTP status and the message. Loaded automatically in every servlet service (see
- * {@code META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}).
+ * Turns exceptions into the common JSON error body (see ErrorBody; validation errors add fieldErrors). Services
+ * just throw, for example ResourceNotFoundException; the matching method here picks the status and message.
  */
 @AutoConfiguration
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
@@ -50,17 +47,18 @@ public class GlobalExceptionHandler {
         return build(e.getStatus(), e.getMessage(), req, null);
     }
 
-    /** {@code @Valid} request body: one message per invalid field. */
+    /** 400: the request body failed @Valid; one message per invalid field. */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException e,
             HttpServletRequest req) {
         Map<String, String> fields = new LinkedHashMap<>();
-        e.getBindingResult().getFieldErrors()
-                .forEach(fe -> fields.putIfAbsent(fe.getField(), fe.getDefaultMessage()));
+        for (FieldError fieldError : e.getBindingResult().getFieldErrors()) {
+            fields.putIfAbsent(fieldError.getField(), fieldError.getDefaultMessage());
+        }
         return build(HttpStatus.BAD_REQUEST, "Validation failed", req, fields);
     }
 
-    /** Query/path parameter validation: report per-parameter errors without Java method names. */
+    /** 400: query or path parameter validation; one message per parameter, without Java method names. */
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<Map<String, Object>> handleConstraint(ConstraintViolationException e,
             HttpServletRequest req) {
@@ -82,6 +80,7 @@ public class GlobalExceptionHandler {
         return name == null ? "value" : name;
     }
 
+    /** 415: the Content-Type of the request is not supported (the API reads JSON). */
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<Map<String, Object>> handleMediaType(HttpMediaTypeNotSupportedException e,
             HttpServletRequest req) {
@@ -90,21 +89,27 @@ public class GlobalExceptionHandler {
                 "Content-Type '" + type + "' is not supported; use application/json", req, null);
     }
 
+    /** 406: the Accept header asks for something other than JSON. */
     @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
     public ResponseEntity<Map<String, Object>> handleNotAcceptable(HttpMediaTypeNotAcceptableException e,
             HttpServletRequest req) {
         return build(HttpStatus.NOT_ACCEPTABLE, "Only application/json responses are available", req, null);
     }
 
+    /** 400: unreadable body, wrong parameter type, missing parameter, or any IllegalArgumentException. */
     @ExceptionHandler({ HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
             MissingServletRequestParameterException.class, IllegalArgumentException.class })
     public ResponseEntity<Map<String, Object>> handleBadRequest(Exception e, HttpServletRequest req) {
-        String message = e instanceof HttpMessageNotReadableException
-                ? "Malformed or missing request body"
-                : e.getMessage();
+        String message;
+        if (e instanceof HttpMessageNotReadableException) {
+            message = "Malformed or missing request body";
+        } else {
+            message = e.getMessage();
+        }
         return build(HttpStatus.BAD_REQUEST, message, req, null);
     }
 
+    /** 405: the path exists, but not for this HTTP method. */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<Map<String, Object>> handleMethod(HttpRequestMethodNotSupportedException e,
             HttpServletRequest req) {
@@ -125,9 +130,11 @@ public class GlobalExceptionHandler {
 
     /** SQLState class 22 = data exception (value too long, numeric or date out of range). */
     private static boolean isInvalidValue(DataIntegrityViolationException e) {
-        return e.getMostSpecificCause() instanceof SQLException sql
-                && sql.getSQLState() != null
-                && sql.getSQLState().startsWith("22");
+        if (e.getMostSpecificCause() instanceof SQLException sqlException) {
+            String sqlState = sqlException.getSQLState();
+            return sqlState != null && sqlState.startsWith("22");
+        }
+        return false;
     }
 
     /** Lock wait timeouts, deadlocks and optimistic-lock failures are retryable conflicts, not server errors. */
@@ -140,6 +147,7 @@ public class GlobalExceptionHandler {
                 null);
     }
 
+    /** 403: a @PreAuthorize rule refused the caller. */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Map<String, Object>> handleDenied(AccessDeniedException e, HttpServletRequest req) {
         return build(HttpStatus.FORBIDDEN, "You do not have permission to perform this action", req, null);
@@ -149,11 +157,17 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleOther(Exception e, HttpServletRequest req) {
         // standard Spring MVC exceptions (missing header, no handler, ...) carry their own 4xx status
-        if (e instanceof ErrorResponse er && er.getStatusCode().value() < 500) {
-            HttpStatus status = HttpStatus.valueOf(er.getStatusCode().value());
-            String detail = er.getBody().getDetail();
-            log.debug("{} on {} {}: {}", status.value(), req.getMethod(), req.getRequestURI(), e.getMessage());
-            return build(status, detail != null ? detail : status.getReasonPhrase(), req, null);
+        if (e instanceof ErrorResponse errorResponse) {
+            int statusCode = errorResponse.getStatusCode().value();
+            if (statusCode < 500) {
+                HttpStatus status = HttpStatus.valueOf(statusCode);
+                String message = errorResponse.getBody().getDetail();
+                if (message == null) {
+                    message = status.getReasonPhrase();
+                }
+                log.debug("{} on {} {}: {}", status.value(), req.getMethod(), req.getRequestURI(), e.getMessage());
+                return build(status, message, req, null);
+            }
         }
         log.error("Unhandled error on {} {}", req.getMethod(), req.getRequestURI(), e);
         return build(HttpStatus.INTERNAL_SERVER_ERROR, "Unexpected server error", req, null);
@@ -168,12 +182,21 @@ public class GlobalExceptionHandler {
         @ExceptionHandler(FeignException.class)
         public ResponseEntity<Map<String, Object>> handleFeign(FeignException e, HttpServletRequest req) {
             boolean clientError = e.status() >= 400 && e.status() < 500;
-            HttpStatus status = clientError ? HttpStatus.valueOf(e.status()) : HttpStatus.SERVICE_UNAVAILABLE;
+            HttpStatus status;
+            if (clientError) {
+                status = HttpStatus.valueOf(e.status());
+            } else {
+                status = HttpStatus.SERVICE_UNAVAILABLE;
+            }
             String responseBody = e.contentUTF8();
             log.warn("Downstream call failed ({}): {}", e.status(), responseBody);
-            String detail = responseBody == null || responseBody.isBlank()
-                    ? e.getMessage()
-                    : extractMessage(responseBody);
+
+            String detail;
+            if (responseBody == null || responseBody.isBlank()) {
+                detail = e.getMessage();
+            } else {
+                detail = extractMessage(responseBody);
+            }
             return build(status, "Downstream service error: " + detail, req, null);
         }
 

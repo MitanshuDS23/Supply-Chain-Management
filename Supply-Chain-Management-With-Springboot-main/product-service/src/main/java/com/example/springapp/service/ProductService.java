@@ -21,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -31,11 +32,12 @@ import java.util.List;
 
 import static com.example.springapp.util.TextUtils.trimToNull;
 
-/** Business logic for products: create, update, delete and the read queries. */
+/** Business logic for products. */
 @Service
 @Slf4j
 public class ProductService {
 
+    /** Name of the product cache (also listed in spring.cache.cache-names). */
     public static final String CACHE = "products";
     static final int DEFAULT_REORDER_LEVEL = 10;
     static final int MIN_DEFAULT_CAPACITY = 100;
@@ -46,9 +48,10 @@ public class ProductService {
     private final InventoryClient inventoryClient;
     private final ProcurementClient procurementClient;
     private final ProductEventPublisher eventPublisher;
-    /** Runs a piece of code in its own database transaction (used where a remote call must stay outside it). */
+    /** Runs code in its own database transaction, so that a remote call can stay outside it. */
     private final TransactionTemplate transactionTemplate;
 
+    /** Hand-written (not RequiredArgsConstructor) because it builds the TransactionTemplate. */
     public ProductService(ProductRepository productRepository, SupplierRepository supplierRepository,
             InventoryClient inventoryClient, ProcurementClient procurementClient,
             ProductEventPublisher eventPublisher, PlatformTransactionManager transactionManager) {
@@ -60,13 +63,11 @@ public class ProductService {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    // ---------------------------------------------------------------- create / update / delete
+    // Create, update and delete
 
     /**
-     * Saves the product first (in its own transaction), then creates its stock record in inventory-service.
-     * If inventory-service is down the product is still kept: inventory-service creates the stock record later
-     * from the CREATED event. {@code quantity} is the starting stock; after that stock only changes in
-     * inventory-service.
+     * Saves the product in its own transaction, then creates its stock record in inventory-service. If that
+     * call fails, inventory-service creates the record later from the CREATED event.
      */
     public Product createProduct(ProductCreateRequest request) {
         int initialStock = request.quantity() == null ? 0 : request.quantity();
@@ -76,9 +77,10 @@ public class ProductService {
             throw new BadRequestException("Initial quantity " + initialStock + " exceeds maxCapacity " + maxCapacity);
         }
 
+        // runs saveNewProduct in its own transaction and commits (status is not used)
         Product saved = transactionTemplate.execute(status -> saveNewProduct(request, initialStock));
 
-        // The product is committed now. Call inventory-service first and publish the event after it.
+        // The product is committed now. Call inventory-service first, then publish the event.
         createInventoryRecord(saved, initialStock, reorderLevel, maxCapacity);
         eventPublisher.publishCreated(saved, initialStock, reorderLevel, maxCapacity);
         log.info("Created product {} '{}'", saved.getId(), saved.getName());
@@ -94,13 +96,10 @@ public class ProductService {
         product.setQuantity(initialStock);
         assignBarcode(product, trimToNull(request.barcode()));
         assignSupplier(product, trimToNull(request.supplierId()));
+        // save() is enough: the transaction commits right after this method returns
         return productRepository.save(product);
     }
 
-    /**
-     * Changes only the fields that are present in the request. Stock cannot be changed here.
-     * If two people update the same product at once, the second one gets a 409 (version check).
-     */
     @Transactional
     @CacheEvict(cacheNames = CACHE, key = "#id")
     public Product updateProduct(Long id, ProductUpdateRequest request) {
@@ -126,19 +125,17 @@ public class ProductService {
         if (request.supplierId() != null) {
             assignSupplier(product, trimToNull(request.supplierId()));
         }
+        // saveAndFlush runs the UPDATE now: a version conflict (409) is thrown before the event is published
         Product saved = productRepository.saveAndFlush(product);
         eventPublisher.publish(EventType.UPDATED, saved);
         log.info("Updated product {}", id);
         return saved;
     }
 
-    /**
-     * Deletes the product, unless an open purchase order still contains it (409).
-     * procurement-service is asked before the delete transaction starts; if it does not answer, the delete is
-     * refused with 503. The DELETED event tells inventory-service to remove the stock record.
-     */
+    /** procurement-service is asked before the delete transaction starts. */
     @CacheEvict(cacheNames = CACHE, key = "#id")
     public void deleteProduct(Long id) {
+        // Checked first, so a missing product is a 404 without asking procurement-service.
         if (!productRepository.existsById(id)) {
             throw notFound(id);
         }
@@ -146,16 +143,20 @@ public class ProductService {
         if (openPurchaseOrders > 0) {
             throw new ConflictException("Product " + id + " is on " + openPurchaseOrders + " open purchase order(s)");
         }
-        transactionTemplate.executeWithoutResult(status -> {
-            Product product = findProduct(id);
-            productRepository.delete(product);
-            eventPublisher.publish(EventType.DELETED, product);
-        });
+        transactionTemplate.executeWithoutResult(status -> deleteInTransaction(id));
         log.info("Deleted product {}", id);
     }
 
-    // ---------------------------------------------------------------- queries
+    /** Runs in the delete transaction; reads the product again because delete() and the event need it. */
+    private void deleteInTransaction(Long id) {
+        Product product = findProduct(id);
+        productRepository.delete(product);
+        eventPublisher.publish(EventType.DELETED, product);
+    }
 
+    // Queries
+
+    /** Cached by id. updateProduct, deleteProduct and updateSupplier remove the entry again. */
     @Transactional(readOnly = true)
     @Cacheable(cacheNames = CACHE, key = "#id")
     public Product getProductById(Long id) {
@@ -169,23 +170,24 @@ public class ProductService {
 
     @Transactional(readOnly = true)
     public List<Product> getProductsByCategory(String category, int pageNo, int pageSize) {
-        return productRepository.findByCategoryIgnoreCase(category, Paging.of(pageNo, pageSize, Sort.by("name")))
-                .getContent();
+        Pageable page = pageSortedByName(pageNo, pageSize);
+        return productRepository.findByCategoryIgnoreCase(category, page).getContent();
     }
 
     @Transactional(readOnly = true)
     public List<Product> getProductsBySupplier(String supplierId, int pageNo, int pageSize) {
-        return productRepository.findBySupplierId(supplierId, Paging.of(pageNo, pageSize, Sort.by("name")))
-                .getContent();
+        Pageable page = pageSortedByName(pageNo, pageSize);
+        return productRepository.findBySupplierId(supplierId, page).getContent();
     }
 
     @Transactional(readOnly = true)
     public List<Product> searchProducts(String keyword, int pageNo, int pageSize) {
-        return productRepository.findByNameContainingIgnoreCase(keyword.trim(),
-                Paging.of(pageNo, pageSize, Sort.by("name"))).getContent();
+        String trimmedKeyword = keyword.trim();
+        Pageable page = pageSortedByName(pageNo, pageSize);
+        return productRepository.findByNameContainingIgnoreCase(trimmedKeyword, page).getContent();
     }
 
-    // ---------------------------------------------------------------- helpers
+    // Helpers
 
     private Product findProduct(Long id) {
         return productRepository.findById(id).orElseThrow(() -> notFound(id));
@@ -195,13 +197,22 @@ public class ProductService {
         return new ResourceNotFoundException("Product not found with id: " + id);
     }
 
-    /** Asks procurement-service how many open purchase orders contain the product. Any failure is a 503. */
+    private static Pageable pageSortedByName(int pageNo, int pageSize) {
+        return Paging.of(pageNo, pageSize, Sort.by("name"));
+    }
+
+    /** Asks procurement-service. Any failure, or an unusable answer, is a 503. */
     private long countOpenPurchaseOrders(Long productId) {
         OpenPurchaseOrderCount response;
         try {
             response = procurementClient.countOpenPurchaseOrders(productId);
         } catch (RuntimeException e) {
-            int status = e instanceof FeignException feignError ? feignError.status() : -1;
+            // Only a FeignException has an HTTP status; for any other error -1 is logged.
+            int status = -1;
+            if (e instanceof FeignException) {
+                FeignException feignError = (FeignException) e;
+                status = feignError.status();
+            }
             log.warn("Open purchase order check for product {} failed (status {}): {}", productId, status,
                     e.getMessage());
             throw procurementUnavailable(productId);
@@ -221,36 +232,39 @@ public class ProductService {
                 + ": procurement-service could not confirm that it is on no open purchase order; try again later");
     }
 
-    /** Sets the barcode. A barcode that another product already uses is a 409. */
+    /** A barcode that another product already uses is a 409. */
     private void assignBarcode(Product product, String barcode) {
         boolean barcodeChanged = barcode != null && !barcode.equals(product.getBarcode());
         if (barcodeChanged) {
             boolean isNewProduct = product.getId() == null;
-            boolean taken = isNewProduct
-                    ? productRepository.existsByBarcode(barcode)
-                    : productRepository.existsByBarcodeAndIdNot(barcode, product.getId());
-            if (taken) {
+            boolean usedByAnotherProduct;
+            if (isNewProduct) {
+                usedByAnotherProduct = productRepository.existsByBarcode(barcode);
+            } else {
+                usedByAnotherProduct = productRepository.existsByBarcodeAndIdNot(barcode, product.getId());
+            }
+            if (usedByAnotherProduct) {
                 throw new ConflictException("Product with barcode " + barcode + " already exists");
             }
         }
         product.setBarcode(barcode);
     }
 
-    /** Links the product to the supplier and copies the supplier's name. An unknown supplier is a 400. */
+    /** Links the product to the supplier and copies its name. An unknown supplier is a 400. */
     private void assignSupplier(Product product, String supplierId) {
         if (supplierId == null) {
             product.setSupplierId(null);
             product.setSupplierName(null);
             return;
         }
-        // The supplier row is locked for reading, so it cannot be deleted while we link to it.
+        // locked for reading, so the supplier cannot be deleted while we link to it
         Supplier supplier = supplierRepository.findByIdForShare(supplierId)
                 .orElseThrow(() -> new BadRequestException("Supplier " + supplierId + " does not exist"));
         product.setSupplierId(supplier.getId());
         product.setSupplierName(supplier.getName());
     }
 
-    /** Creates the stock record in inventory-service. A failure is only logged: the product stays. */
+    /** Calls inventory-service. A failure is only logged: the product stays. */
     private void createInventoryRecord(Product product, int initialStock, int reorderLevel, int maxCapacity) {
         try {
             inventoryClient.createInventoryFromProduct(product.getId(), product.getName(), initialStock,
@@ -267,6 +281,14 @@ public class ProductService {
 
     /** Capacity when the request gives none: twice the starting stock, but at least 100. */
     static int defaultCapacity(int initialStock) {
-        return (int) Math.min(Integer.MAX_VALUE, Math.max(MIN_DEFAULT_CAPACITY, 2L * initialStock));
+        // long, because twice a very large int does not fit into an int
+        long twiceTheStock = 2L * initialStock;
+        if (twiceTheStock < MIN_DEFAULT_CAPACITY) {
+            return MIN_DEFAULT_CAPACITY;
+        }
+        if (twiceTheStock > Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) twiceTheStock;
     }
 }

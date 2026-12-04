@@ -19,9 +19,9 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Runs first for every request. It gives the request an id ({@code X-Request-Id}: the one the caller sent if
- * it is valid, otherwise a new one), passes the id on to the service, returns it in the response and writes
- * one access-log line when the request is finished. The same id appears in every service's log lines.
+ * Runs first for every request: gives it an id (X-Request-Id: the caller's if valid, else a new one), passes the
+ * id on to the service, returns it in the response and writes one access-log line at the end. Every service logs
+ * the same id.
  */
 public class CorrelationIdWebFilter implements WebFilter, Ordered {
 
@@ -31,8 +31,9 @@ public class CorrelationIdWebFilter implements WebFilter, Ordered {
     /** Path as sent by the client (before RewritePath / fallback forwarding). */
     public static final String ORIGINAL_PATH_ATTR = CorrelationIdWebFilter.class.getName() + ".originalPath";
 
+    /** Own logger name, so the access log can be switched on or off by itself. */
     private static final Logger accessLog = LoggerFactory.getLogger("com.example.gateway.access");
-    /** Accept caller ids only if they are short and harmless (no header/log injection). */
+    /** Caller ids must be short and harmless (no header or log injection). */
     private static final Pattern VALID_ID = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$");
 
     private final ClientIpResolver clientIpResolver;
@@ -55,7 +56,7 @@ public class CorrelationIdWebFilter implements WebFilter, Ordered {
         long start = System.nanoTime();
         String requestId = resolveRequestId(exchange.getRequest().getHeaders().getFirst(REQUEST_ID_HEADER));
 
-        // The request that is passed on carries the id as a header.
+        // The id goes on to the service as a header.
         ServerHttpRequest request = exchange.getRequest().mutate()
                 .headers(headers -> headers.set(REQUEST_ID_HEADER, requestId))
                 .build();
@@ -63,13 +64,13 @@ public class CorrelationIdWebFilter implements WebFilter, Ordered {
         newExchange.getAttributes().put(REQUEST_ID_ATTR, requestId);
         newExchange.getAttributes().put(ORIGINAL_PATH_ATTR, exchange.getRequest().getPath().value());
 
-        // The response carries the id too. It is set now and once more just before the response is sent,
-        // so the client always gets this id whatever headers were added in between.
+        // The response gets the id now and again just before it is sent, in case the headers changed in between.
         newExchange.getResponse().getHeaders().set(REQUEST_ID_HEADER, requestId);
         newExchange.getResponse().beforeCommit(() -> {
             newExchange.getResponse().getHeaders().set(REQUEST_ID_HEADER, requestId);
             return Mono.empty();
         });
+        // doFinally runs at the end: completed, failed or cancelled.
         return chain.filter(newExchange).doFinally(signal -> logAccess(newExchange, requestId, start, signal));
     }
 
@@ -85,35 +86,69 @@ public class CorrelationIdWebFilter implements WebFilter, Ordered {
             return;
         }
         ServerHttpRequest request = exchange.getRequest();
-        AuthUser user = exchange.getAttribute(JwtAuthenticationGlobalFilter.AUTH_USER_ATTR);
-        Route route = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR);
 
-        // Status: the one that was set; 200 when the request completed without one; "-" otherwise.
-        HttpStatusCode statusCode = exchange.getResponse().getStatusCode();
-        Object status;
-        if (statusCode != null) {
-            status = statusCode.value();
-        } else {
-            status = signal == SignalType.ON_COMPLETE ? 200 : "-";
+        AuthUser user = exchange.getAttribute(JwtAuthenticationGlobalFilter.AUTH_USER_ATTR);
+        String userName = "-";
+        if (user != null) {
+            userName = user.username();
         }
+
+        Route route = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR);
+        String routeId = "-";
+        if (route != null) {
+            routeId = route.getId();
+        }
+
+        String status = statusText(exchange, signal);
 
         // "client" is the real client IP; "proxy" is added when the request came through a trusted proxy.
         InetSocketAddress remote = request.getRemoteAddress();
-        String peer = remote != null && remote.getAddress() != null ? remote.getAddress().getHostAddress() : "-";
-        String client = remote != null ? clientIpResolver.resolve(request) : "-";
-        boolean cameThroughProxy = !"-".equals(peer) && !peer.equals(client);
-        boolean cancelled = signal == SignalType.CANCEL && !exchange.getResponse().isCommitted();
+        String peer = peerAddress(remote);
+        String client = "-";
+        if (remote != null) {
+            client = clientIpResolver.resolve(request);
+        }
+        String proxyPart = "";
+        if (!"-".equals(peer) && !peer.equals(client)) {
+            proxyPart = " proxy=" + peer;
+        }
 
+        String cancelledPart = "";
+        if (signal == SignalType.CANCEL && !exchange.getResponse().isCommitted()) {
+            cancelledPart = " cancelled=true";
+        }
+
+        long durationMs = (System.nanoTime() - start) / 1_000_000;
         accessLog.info("method={} path={} status={} durationMs={} user={} requestId={} route={} client={}{}{}",
                 request.getMethod(),
                 request.getPath().value(),
                 status,
-                (System.nanoTime() - start) / 1_000_000,
-                user != null ? user.username() : "-",
+                durationMs,
+                userName,
                 requestId,
-                route != null ? route.getId() : "-",
+                routeId,
                 client,
-                cameThroughProxy ? " proxy=" + peer : "",
-                cancelled ? " cancelled=true" : "");
+                proxyPart,
+                cancelledPart);
+    }
+
+    /** The status that was set; "200" when the request completed without one; "-" otherwise. */
+    private static String statusText(ServerWebExchange exchange, SignalType signal) {
+        HttpStatusCode statusCode = exchange.getResponse().getStatusCode();
+        if (statusCode != null) {
+            return String.valueOf(statusCode.value());
+        }
+        if (signal == SignalType.ON_COMPLETE) {
+            return "200";
+        }
+        return "-";
+    }
+
+    /** The TCP peer's IP address, or "-". */
+    private static String peerAddress(InetSocketAddress remote) {
+        if (remote == null || remote.getAddress() == null) {
+            return "-";
+        }
+        return remote.getAddress().getHostAddress();
     }
 }

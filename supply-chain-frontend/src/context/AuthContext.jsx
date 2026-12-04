@@ -6,18 +6,19 @@ import { useToast } from '../components/Toast.jsx'
 const AuthContext = createContext(null)
 const TOKEN_KEY = 'scm_token'
 const USER_KEY = 'scm_user'
-// The longest delay setTimeout can handle (about 24.8 days).
+// Just under the longest delay setTimeout can handle (about 24.8 days).
 const MAX_TIMEOUT_MS = 2147483000
 
-/** Decode a JWT payload (no signature check – the backend verifies it). */
+/** Reads the claims (exp, sub, roles, ...) from a JWT, or null. The backend checks the signature. */
 export function decodeJwt(token) {
   try {
     // A JWT is "header.payload.signature"; the payload is JSON in base64url.
     const payload = String(token).split('.')[1]
     if (!payload) return null
-    // base64url -> base64: swap the two special characters and put the "=" padding back.
+    // base64url -> base64: swap the two special characters and pad with "=" to a multiple of 4.
     const paddedLength = Math.ceil(payload.length / 4) * 4
     const base64 = payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(paddedLength, '=')
+    // Read the decoded bytes as UTF-8, so letters with accents come out right.
     const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
     const json = new TextDecoder().decode(bytes)
     return JSON.parse(json)
@@ -26,7 +27,7 @@ export function decodeJwt(token) {
   }
 }
 
-// `exp` is the expiry time in seconds; a token without `exp` is never treated as expired.
+/** exp is the expiry time in seconds; a token without exp is never treated as expired. */
 function isExpired(claims) {
   if (!claims?.exp) return false
   return claims.exp * 1000 <= Date.now()
@@ -39,7 +40,7 @@ const store = {
     try {
       const token = localStorage.getItem(TOKEN_KEY)
       if (!token) {
-        // also drops pre-JWT sessions
+        // No token, no session: remove a leftover user entry.
         localStorage.removeItem(USER_KEY)
         return null
       }
@@ -48,6 +49,7 @@ const store = {
         store.clear()
         return null
       }
+      // A broken user entry must not sign the user out.
       let user = null
       try {
         user = JSON.parse(localStorage.getItem(USER_KEY) || 'null')
@@ -56,6 +58,7 @@ const store = {
       }
       return { token, user, claims }
     } catch {
+      // storage unavailable
       return null
     }
   },
@@ -71,7 +74,7 @@ const store = {
     try {
       localStorage.setItem(USER_KEY, JSON.stringify(user || null))
     } catch {
-      // ignore
+      // storage unavailable
     }
   },
   clear() {
@@ -79,13 +82,12 @@ const store = {
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(USER_KEY)
     } catch {
-      // ignore
+      // storage unavailable
     }
   },
 }
 
-// Roles as a clean list such as ['ADMIN']. The token's roles are used first,
-// the role of the stored profile is the fallback.
+/** Roles as a clean list such as ['ADMIN']: the token's roles, else the stored profile's role. */
 function normalizeRoles(claims, user) {
   let roles = claims?.roles
   // The claim may be one comma-separated string.
@@ -97,8 +99,7 @@ function normalizeRoles(claims, user) {
   }
   // "role_admin " -> "ADMIN"
   const names = roles.map((role) => String(role).trim().toUpperCase().replace(/^ROLE_/, ''))
-  // Drop empty names.
-  return names.filter(Boolean)
+  return names.filter((name) => name !== '')
 }
 
 export function AuthProvider({ children }) {
@@ -111,7 +112,7 @@ export function AuthProvider({ children }) {
   })
   // True once the "Session expired" toast was shown, so it is not shown again and again.
   const expiredNoticeShown = useRef(false)
-  // Always holds the current token (logout needs it after the session is cleared).
+  // The newest token. logout() is created only once, so it reads the token from here.
   const tokenRef = useRef(session?.token)
   tokenRef.current = session?.token
 
@@ -121,7 +122,7 @@ export function AuthProvider({ children }) {
     setSession(null)
   }, [])
 
-  // Any 401 on an authenticated call: drop the session; <Protected> then redirects to /login.
+  // Called on a 401 answer and when the token runs out. Protected in App.jsx then redirects to /login.
   const expire = useCallback(() => {
     clearSession()
     if (!expiredNoticeShown.current) {
@@ -148,7 +149,7 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('storage', onStorage)
   }, [])
 
-  // Auto sign-out when the JWT expires.
+  // Sign out when the token expires, or after MAX_TIMEOUT_MS if that comes first.
   useEffect(() => {
     if (!session?.claims?.exp) return undefined
     const msUntilExpiry = session.claims.exp * 1000 - Date.now()
@@ -160,7 +161,7 @@ export function AuthProvider({ children }) {
     return () => clearTimeout(timer)
   }, [session?.claims?.exp, expire])
 
-  // Refresh the profile from the backend once per stored session.
+  // Refresh the profile for every new token (page load, sign-in, sign-in in another tab).
   const token = session?.token
   useEffect(() => {
     if (!token) return undefined
@@ -170,7 +171,9 @@ export function AuthProvider({ children }) {
       .then((data) => {
         // The answer is either { user } or the user itself.
         const freshUser = data?.user ?? data
-        if (!alive || !freshUser || typeof freshUser !== 'object' || !freshUser.id) return
+        if (!alive) return
+        const isUser = freshUser && typeof freshUser === 'object' && freshUser.id
+        if (!isUser) return
         setSession((current) => {
           // Leave the session alone if it was cleared or replaced in the meantime.
           if (!current || current.token !== token) return current
@@ -186,11 +189,12 @@ export function AuthProvider({ children }) {
     }
   }, [token])
 
-  /** Accepts the login/signup response {message, token, tokenType, expiresIn, user}. */
+  // Starts a session from the login/signup response. Returns the user; throws without a valid token.
   const login = useCallback((response) => {
     const newToken = response?.token
     const claims = decodeJwt(newToken)
     if (!newToken || !claims) throw new Error('The server did not return a valid token')
+    // "sub" in the token is the username.
     const user = response.user || { id: claims.sub }
     setAuthToken(newToken)
     store.write(newToken, user)
@@ -199,13 +203,13 @@ export function AuthProvider({ children }) {
     return user
   }, [])
 
-  // Sign out locally at once; tell the backend in the background (stateless JWT, best effort).
+  // Sign out here at once, then tell the backend. If that call fails, the user is still signed out.
   const logout = useCallback(() => {
     const oldToken = tokenRef.current
     clearSession()
     if (oldToken) {
       Auth.logout(oldToken).catch(() => {
-        // nothing to undo server-side
+        // nothing to do
       })
     }
   }, [clearSession])
@@ -225,13 +229,19 @@ export function AuthProvider({ children }) {
     const user = session?.user || null
     const roles = session ? normalizeRoles(session.claims, user) : []
     const username = session?.claims?.sub || user?.id || null
+    let currentUser = null
+    if (session) {
+      currentUser = { ...user, id: user?.id || username }
+    }
     return {
+      // Always true: the session is ready from the first render. App.jsx still checks it.
       ready: true,
       token: session?.token || null,
-      user: session ? { ...user, id: user?.id || username } : null,
+      user: currentUser,
       username,
       roles,
-      primaryRole: roles[0] || user?.role || null, // the token's roles are authoritative
+      // user?.role again, for a token whose roles are present but blank.
+      primaryRole: roles[0] || user?.role || null,
       can: (rule) => allows(roles, rule),
       hasRole: (...wanted) => roles.some((role) => wanted.includes(role)),
       login,

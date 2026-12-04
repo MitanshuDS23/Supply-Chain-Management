@@ -5,7 +5,7 @@ import org.springframework.http.HttpStatus;
 
 /**
  * Base for business errors that map straight to an HTTP status. Throw one of the subclasses
- * (for example {@link ResourceNotFoundException}); {@link GlobalExceptionHandler} turns it into the JSON error body.
+ * (for example ResourceNotFoundException); GlobalExceptionHandler turns it into the JSON error body.
  */
 @Getter
 public class ApiException extends RuntimeException {

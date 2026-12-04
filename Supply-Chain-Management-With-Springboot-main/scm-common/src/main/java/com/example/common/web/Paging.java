@@ -4,9 +4,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 
 /**
- * Builds a {@link PageRequest} from client-supplied page/size values. Invalid values (negative page,
- * size outside 1..max, or a page whose row offset overflows an int) are a 400, not a 500 from deep
- * inside the persistence layer.
+ * Builds a PageRequest from the page and size a client sent. Invalid values (negative page, size outside
+ * 1..max, or a page whose row offset overflows an int) are a 400, not a 500 from deep inside the persistence layer.
  */
 public final class Paging {
 

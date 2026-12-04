@@ -20,18 +20,30 @@ public final class SecurityUtils {
         return Optional.empty();
     }
 
-    /** The caller's username, or "system" when there is no caller (background work). */
+    /** The caller's username; "system" when there is no caller (background work) or it has no username. */
     public static String currentUsername() {
-        return currentUser().map(AuthUser::username).orElse("system");
+        Optional<AuthUser> user = currentUser();
+        if (user.isPresent() && user.get().username() != null) {
+            return user.get().username();
+        }
+        return "system";
     }
 
     public static boolean hasRole(String role) {
-        return currentUser().map(user -> user.hasRole(role)).orElse(false);
+        Optional<AuthUser> user = currentUser();
+        if (user.isEmpty()) {
+            return false;
+        }
+        return user.get().hasRole(role);
     }
 
     /** ADMIN, MANAGER or SERVICE. */
     public static boolean isPrivileged() {
-        return currentUser().map(AuthUser::isPrivileged).orElse(false);
+        Optional<AuthUser> user = currentUser();
+        if (user.isEmpty()) {
+            return false;
+        }
+        return user.get().isPrivileged();
     }
 
     /** The raw bearer token of the current request, if any. */

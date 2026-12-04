@@ -30,15 +30,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * One Kafka setup for the whole platform, loaded automatically in every service that uses Kafka.
- * <ul>
- * <li>Producers send events as JSON.</li>
- * <li>Consumers read the JSON text and Spring converts it to the parameter type of the {@code @KafkaListener}
- * method, so one service can listen to several topics with different event classes.</li>
- * <li>A record that fails is retried a few times; if it still fails it is logged and copied to
- * {@code <topic>.DLT} ({@link KafkaDeadLetters}).</li>
- * </ul>
- * Settings: spring.kafka.bootstrap-servers, spring.kafka.consumer.group-id.
+ * Kafka setup of every service that uses Kafka; it runs before Spring Boot's own, so its beans replace Boot's.
+ * Events are sent as JSON. Listeners read the JSON as text and Spring turns it into the parameter type of each
+ * listener method, so every listener can use its own event class. A record that keeps failing is retried, then
+ * logged and copied to its dead-letter topic (see KafkaDeadLetters).
  */
 @AutoConfiguration(before = KafkaAutoConfiguration.class, after = JacksonAutoConfiguration.class)
 @ConditionalOnClass(KafkaTemplate.class)
@@ -47,12 +42,9 @@ public class KafkaCommonAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public ProducerFactory<String, Object> producerFactory(Environment env, ObjectMapper objectMapper) {
-        Map<String, Object> props = connectionProps(env);
-        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 3000);
-        props.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5000);
-        props.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 10000);
-        props.put(ProducerConfig.ACKS_CONFIG, "all");
+        Map<String, Object> props = producerProps(connectionProps(env));
         JsonSerializer<Object> valueSerializer = new JsonSerializer<>(objectMapper);
+        // no header with the Java class name: every service has its own event classes
         valueSerializer.setAddTypeInfo(false);
         return new DefaultKafkaProducerFactory<>(props, new StringSerializer(), valueSerializer);
     }
@@ -85,13 +77,13 @@ public class KafkaCommonAutoConfiguration {
         return new DefaultKafkaConsumerFactory<>(props);
     }
 
-    /** Dead-letter topics ({@code <topic>.DLT}) for records that keep failing; see {@link KafkaDeadLetters}. */
     @Bean
     @ConditionalOnMissingBean
     public KafkaDeadLetters kafkaDeadLetters(Environment env) {
         return new KafkaDeadLetters(connectionProps(env));
     }
 
+    /** Fixed name: a @KafkaListener uses the factory with exactly this name by default. */
     @Bean(name = "kafkaListenerContainerFactory")
     @ConditionalOnMissingBean(name = "kafkaListenerContainerFactory")
     public ConcurrentKafkaListenerContainerFactory<String, String> kafkaListenerContainerFactory(
@@ -105,11 +97,9 @@ public class KafkaCommonAutoConfiguration {
     }
 
     /**
-     * How often and how long a failing record is retried before it goes to the dead-letter topic.
-     * Default: 6 retries, waiting 1 s, 2 s, 4 s ... up to 30 s (about a minute in total), so a short outage of
-     * another service does not lose the event. Configure with {@code scm.kafka.retry.attempts},
-     * {@code scm.kafka.retry.initial-interval-ms} and {@code scm.kafka.retry.max-interval-ms} (or the matching
-     * environment variables, e.g. {@code SCM_KAFKA_RETRY_ATTEMPTS}).
+     * How a failing record is retried before it goes to the dead-letter topic. Default: 6 retries, waiting
+     * 1 s, 2 s, 4 s ... up to 30 s (about a minute in total), so a short outage of another service does not
+     * lose the event.
      */
     static BackOff retryBackOff(Environment env) {
         int attempts = env.getProperty("scm.kafka.retry.attempts", Integer.class, 6);
@@ -127,12 +117,9 @@ public class KafkaCommonAutoConfiguration {
     }
 
     /**
-     * Settings shared by every Kafka client of a service: the broker address (required, there is no built-in
-     * default: spring.kafka.bootstrap-servers / env KAFKA_BOOTSTRAP_SERVERS) and the reconnect backoff.
-     *
-     * <p>Kafka's own reconnect backoff (50 ms, capped at 1 s) floods the log with "Broker may not be available"
-     * lines when the broker is down. The backoff here starts at {@code scm.kafka.reconnect-backoff-ms} (default
-     * 1 s) and grows to {@code scm.kafka.reconnect-backoff-max-ms} (default 30 s), so the log stays readable.
+     * Settings every Kafka client of a service needs: the broker address (required) and a slow reconnect that
+     * by default starts at 1 s and grows to 30 s. Kafka's own reconnect is so fast that the log fills with
+     * "Broker may not be available" lines while the broker is down.
      */
     static Map<String, Object> connectionProps(Environment env) {
         Map<String, Object> props = new HashMap<>();
@@ -141,6 +128,19 @@ public class KafkaCommonAutoConfiguration {
                 env.getProperty("scm.kafka.reconnect-backoff-ms", Long.class, 1000L));
         props.put(CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_CONFIG,
                 env.getProperty("scm.kafka.reconnect-backoff-max-ms", Long.class, 30000L));
+        return props;
+    }
+
+    /**
+     * Producer settings shared by the event producer and the dead-letter producer. The timeouts are short, so a
+     * send fails within about ten seconds when Kafka is down (Kafka's defaults wait up to two minutes).
+     */
+    static Map<String, Object> producerProps(Map<String, Object> connectionProps) {
+        Map<String, Object> props = new HashMap<>(connectionProps);
+        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 3000);
+        props.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5000);
+        props.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 10000);
+        props.put(ProducerConfig.ACKS_CONFIG, "all"); // every in-sync replica must confirm the record
         return props;
     }
 

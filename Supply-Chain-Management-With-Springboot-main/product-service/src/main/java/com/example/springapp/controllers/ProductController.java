@@ -41,6 +41,7 @@ public class ProductController {
         return new ProductResponse("Product added successfully with ID: " + product.getId(), product);
     }
 
+    /** Returns a Page (products in "content" plus the totals); the other lists return a plain JSON array. */
     @GetMapping
     @PreAuthorize(Authz.AUTHENTICATED)
     public Page<Product> getAllProducts(@RequestParam(defaultValue = "0") int pageNo,
@@ -54,7 +55,7 @@ public class ProductController {
         return productService.getProductById(id);
     }
 
-    /** Updates only the fields that are sent. 400 if the body has {@code quantity} (stock is changed in /inventory). */
+    /** Updates only the fields that are sent. 400 if the body has quantity (stock is changed in /inventory). */
     @PutMapping("/{id}")
     @PreAuthorize(Authz.CATALOG_WRITE)
     public ProductResponse updateProduct(@PathVariable Long id, @Valid @RequestBody ProductUpdateRequest request) {

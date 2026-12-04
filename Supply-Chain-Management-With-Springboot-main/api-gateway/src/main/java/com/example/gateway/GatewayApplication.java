@@ -4,9 +4,8 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 /**
- * Edge gateway (port 8080). Routes {@code /api/**} to the services registered in Eureka, validates
- * JWTs, propagates a correlation id, applies CORS, rate-limits the auth endpoints and wraps every
- * route in a circuit breaker. Routes are defined in application.yml.
+ * Edge gateway (port 8080): routes /api/** to the services in Eureka, checks JWTs, gives each request an id,
+ * applies CORS, rate-limits login and signup and puts every route behind a circuit breaker (see application.yml).
  */
 @SpringBootApplication
 public class GatewayApplication {

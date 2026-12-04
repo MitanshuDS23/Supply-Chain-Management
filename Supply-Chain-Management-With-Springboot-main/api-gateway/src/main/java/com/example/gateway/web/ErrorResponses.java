@@ -2,6 +2,8 @@ package com.example.gateway.web;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -13,7 +15,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** The platform's common error body {@code {timestamp,status,error,message,path}} for gateway responses. */
+/** The common error body {timestamp,status,error,message,path} of the gateway's own answers. */
 public final class ErrorResponses {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -31,7 +33,12 @@ public final class ErrorResponses {
         return body;
     }
 
-    /** Writes the error body and completes the exchange (no-op if the response is already committed). */
+    /** The 404 message for a request that matches no route. */
+    public static String noRouteMessage(HttpMethod method, String path) {
+        return "No route found for " + method + " " + path;
+    }
+
+    /** Writes the error body (does nothing if the response has already started). */
     public static Mono<Void> write(ServerWebExchange exchange, HttpStatus status, String message) {
         ServerHttpResponse response = exchange.getResponse();
         if (response.isCommitted()) {
@@ -46,6 +53,8 @@ public final class ErrorResponses {
         response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         response.getHeaders().setContentLength(bytes.length);
-        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
+        // WebFlux way to send a body: wrap the bytes in a buffer.
+        DataBuffer buffer = response.bufferFactory().wrap(bytes);
+        return response.writeWith(Mono.just(buffer));
     }
 }

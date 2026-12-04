@@ -5,6 +5,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -18,11 +19,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Authentication middleware: reads "Authorization: Bearer &lt;jwt&gt;", validates it and puts an
- * {@link AuthUser} into the SecurityContext. Requests without a valid token stay anonymous and are
- * rejected by the filter chain with 401 unless the path is public.
+ * Reads the "Authorization: Bearer token" header, checks the token and puts the caller (an AuthUser) into the
+ * SecurityContext. A request without a valid token stays anonymous; the security filter chain then answers
+ * 401 unless the path is public.
  */
 @Slf4j
+@RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String BEARER = "Bearer ";
@@ -30,18 +32,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     public static final String JWT_ERROR_ATTRIBUTE = "jwt_error";
 
     private final JwtService jwtService;
+    /** This service's spring.application.name; a SERVICE token must be addressed to it (not checked when null). */
     private final String serviceName;
-
-    /** Without a service name SERVICE tokens are accepted whatever their audience (tests only). */
-    public JwtAuthenticationFilter(JwtService jwtService) {
-        this(jwtService, null);
-    }
-
-    /** @param serviceName this service's spring.application.name: SERVICE tokens must be addressed to it */
-    public JwtAuthenticationFilter(JwtService jwtService, String serviceName) {
-        this.jwtService = jwtService;
-        this.serviceName = serviceName;
-    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -54,19 +46,24 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
-    /** The token of an "Authorization: Bearer &lt;token&gt;" header; null if the header is missing or has no token. */
+    /** The token of an "Authorization: Bearer token" header; null if there is no such header or no token in it. */
     private static String bearerToken(HttpServletRequest request) {
         String header = request.getHeader(HttpHeaders.AUTHORIZATION);
-        // the scheme is case-insensitive (RFC 7235), as at the gateway
-        boolean isBearer = header != null && header.regionMatches(true, 0, BEARER, 0, BEARER.length());
-        if (!isBearer) {
+        if (header == null || header.length() < BEARER.length()) {
+            return null;
+        }
+        // the word "Bearer" may be written in any case (RFC 7235), as at the gateway
+        String scheme = header.substring(0, BEARER.length());
+        if (!scheme.equalsIgnoreCase(BEARER)) {
             return null;
         }
         String token = header.substring(BEARER.length());
-        return token.isBlank() ? null : token.trim();
+        if (token.isBlank()) {
+            return null;
+        }
+        return token.trim();
     }
 
-    /** Validates the token and stores the caller in the SecurityContext; an invalid token leaves the request anonymous. */
     private void authenticate(String token, HttpServletRequest request) {
         try {
             AuthUser user = jwtService.parse(token, serviceName);
@@ -74,7 +71,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             for (String role : user.roles()) {
                 authorities.add(new SimpleGrantedAuthority("ROLE_" + role));
             }
-            var authentication = new UsernamePasswordAuthenticationToken(user, token, authorities);
+            UsernamePasswordAuthenticationToken authentication =
+                    new UsernamePasswordAuthenticationToken(user, token, authorities);
             authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
             SecurityContextHolder.getContext().setAuthentication(authentication);
         } catch (JwtException | IllegalArgumentException e) {

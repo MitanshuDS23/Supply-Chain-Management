@@ -8,13 +8,10 @@ import org.springframework.http.HttpHeaders;
 import java.util.Optional;
 
 /**
- * Adds the "Authorization" header to service-to-service (Feign) calls:
- * <ul>
- * <li>inside a user's HTTP request, the user's own token is forwarded, so the other service applies the same
- * user's permissions;</li>
- * <li>in background work (for example a Kafka listener), or when the caller is itself a service, a short-lived
- * SERVICE token for the target service is created instead.</li>
- * </ul>
+ * Adds the "Authorization" header to calls to other services (Feign). Inside a user's HTTP request the
+ * user's own token is forwarded, so the other service applies that user's permissions. In background work
+ * (for example a Kafka listener), or when the caller is itself a service, a short-lived SERVICE token for
+ * the target service is created instead.
  */
 @RequiredArgsConstructor
 public class FeignAuthForwardingInterceptor implements RequestInterceptor {
@@ -31,7 +28,8 @@ public class FeignAuthForwardingInterceptor implements RequestInterceptor {
     }
 
     private String tokenFor(RequestTemplate template) {
-        // A SERVICE token is addressed to this service only (audience): never forward it, call on with our own.
+        // A SERVICE token we received is valid for this service only, so it is never forwarded:
+        // we create our own token for the target service.
         boolean callerIsService = SecurityUtils.hasRole(Roles.SERVICE);
         Optional<String> callerToken = SecurityUtils.currentToken();
         if (!callerIsService && callerToken.isPresent()) {
@@ -40,7 +38,7 @@ public class FeignAuthForwardingInterceptor implements RequestInterceptor {
         return jwtService.generateServiceToken(serviceName, targetName(template));
     }
 
-    /** The Feign client name, i.e. the target's service id / spring.application.name (audience of SERVICE tokens). */
+    /** The Feign client's name, which is the target service's spring.application.name; null if it is not known. */
     static String targetName(RequestTemplate template) {
         return template.feignTarget() != null ? template.feignTarget().name() : null;
     }

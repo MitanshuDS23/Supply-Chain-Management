@@ -3,47 +3,51 @@ import { X, Inbox, AlertTriangle, ChevronLeft, ChevronRight, Lock, CloudOff, Rot
 import { roleLabel } from '../auth/roles.js'
 import { errMsg } from '../api/client.js'
 
-/* ------------------------------ Format ------------------------------ */
 const MS_PER_DAY = 86400000
 
-// True when there is no usable number to show.
-function isMissingNumber(n) {
-  return n == null || n === '' || isNaN(n)
+/** True when there is no usable number to show. */
+function isMissingNumber(value) {
+  return value == null || value === '' || isNaN(value)
 }
 
 /** Amount in rupees with two decimals; a dash when there is no value. */
-export function money(n) {
-  if (isMissingNumber(n)) return '—'
-  return '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+export function money(value) {
+  if (isMissingNumber(value)) return '—'
+  return '₹' + Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 /** Number with Indian digit grouping; a dash when there is no value. */
-export function num(n) {
-  if (isMissingNumber(n)) return '—'
-  return Number(n).toLocaleString('en-IN')
+export function num(value) {
+  if (isMissingNumber(value)) return '—'
+  return Number(value).toLocaleString('en-IN')
 }
 
 /** Percentage with the given number of decimals; a dash when there is no value. */
-export function pct(n, digits = 0) {
-  if (n == null || isNaN(n)) return '—'
-  return `${Number(n).toFixed(digits)}%`
+export function pct(value, digits = 0) {
+  // Unlike money() and num(), an empty string gives 0% here.
+  if (value == null || isNaN(value)) return '—'
+  return `${Number(value).toFixed(digits)}%`
 }
 
 /** Date without the time. */
 export function dt(value) {
   if (!value) return '—'
+  // A plain date like "2026-11-20" is built from its parts: new Date() would read it as UTC midnight,
+  // which is the day before in time zones behind UTC.
+  let dateParts = null
+  if (typeof value === 'string') {
+    dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  }
   let date
-  // Date-only values (LocalDate "2026-11-20") are calendar dates, not UTC midnight.
-  const dateOnly = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
-  if (dateOnly) {
-    const year = Number(dateOnly[1])
-    const month = Number(dateOnly[2])
-    const day = Number(dateOnly[3])
+  if (dateParts) {
+    const year = Number(dateParts[1])
+    const month = Number(dateParts[2])
+    const day = Number(dateParts[3])
     date = new Date(year, month - 1, day)
   } else {
     date = new Date(value)
   }
-  if (isNaN(date)) return '—'
+  if (isNaN(date.getTime())) return '—'
   return date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
@@ -51,7 +55,7 @@ export function dt(value) {
 export function dtTime(value) {
   if (!value) return '—'
   const date = new Date(value)
-  if (isNaN(date)) return '—'
+  if (isNaN(date.getTime())) return '—'
   return date.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
@@ -61,14 +65,14 @@ export function initials(name) {
   return String(name).trim().slice(0, 2).toUpperCase()
 }
 
-/** PENDING_APPROVAL -> "Pending approval" */
+/** Turns PENDING_APPROVAL into "Pending approval". */
 export function humanize(value) {
   if (value == null || value === '') return '—'
   const text = String(value).replace(/_/g, ' ').toLowerCase()
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-/** yyyy-mm-dd for <input type="date">, n days from today. */
+/** yyyy-mm-dd for a date input, daysFromNow days from now. */
 export function isoDate(daysFromNow = 0) {
   const date = new Date(Date.now() + daysFromNow * MS_PER_DAY)
   const year = date.getFullYear()
@@ -77,10 +81,10 @@ export function isoDate(daysFromNow = 0) {
   return `${year}-${month}-${day}`
 }
 
-/* ------------------------------ Button ------------------------------ */
 export function Button({
   variant = 'default',
   size,
+  // Renamed to Icon, because JSX needs a capital first letter for a component.
   icon: Icon,
   children,
   className = '',
@@ -101,8 +105,8 @@ export function Button({
   )
 }
 
-/* ------------------------------- Card ------------------------------- */
-export function Card({ title, actions, children, bodyClass = 'card-body', noBody, style }) {
+/** noBody leaves out the padded "card-body" box around the children (used for tables). */
+export function Card({ title, actions, children, noBody, style }) {
   return (
     <div className="card" style={style}>
       {(title || actions) && (
@@ -111,12 +115,11 @@ export function Card({ title, actions, children, bodyClass = 'card-body', noBody
           {actions}
         </div>
       )}
-      {noBody ? children : <div className={bodyClass}>{children}</div>}
+      {noBody ? children : <div className="card-body">{children}</div>}
     </div>
   )
 }
 
-/* ---------------------------- Stat tile ----------------------------- */
 const TINTS = {
   primary: { bg: 'var(--primary-soft)', fg: 'var(--primary)' },
   info: { bg: 'var(--info-soft)', fg: 'var(--info)' },
@@ -141,17 +144,16 @@ export function Stat({ icon: Icon, tone = 'primary', label, value, foot }) {
   )
 }
 
-/* ------------------------------ Badge ------------------------------- */
-export function Badge({ tone = 'neutral', dot, children, title }) {
+export function Badge({ tone = 'neutral', dot, children }) {
   return (
-    <span className={`badge badge-${tone}`} title={title}>
+    <span className={`badge badge-${tone}`}>
       {dot && <span className="dot" />}
       {children}
     </span>
   )
 }
 
-// Domain statuses (orders, POs, transfers, shipments, invoices, urgency, severity) -> tone.
+// Badge tone per lower-case status. A status shared by several lists (like cancelled) is listed once.
 const STATUS_TONE = {
   // orders
   placed: 'info', confirmed: 'primary', shipped: 'warning', delivered: 'success', cancelled: 'danger',
@@ -189,7 +191,7 @@ export function RoleBadge({ role }) {
   return <Badge tone={ROLE_TONE[role] || 'neutral'}>{roleLabel(role)}</Badge>
 }
 
-/* ------------------------------ Fields ------------------------------ */
+/** full: the field spans both columns of a form-grid. */
 export function Field({ label, hint, children, full, error }) {
   return (
     <div className={`field ${full ? 'full' : ''}`}>
@@ -212,9 +214,7 @@ export function Select({ children, ...props }) {
   return <select className="select" {...props}>{children}</select>
 }
 
-/* ------------------------------ Modal ------------------------------- */
-
-// Calls onClose when Escape is pressed while the dialog is open.
+/** Calls onClose when Escape is pressed while the dialog is open. */
 function useEscape(open, onClose) {
   useEffect(() => {
     if (!open) return undefined
@@ -226,7 +226,7 @@ function useEscape(open, onClose) {
   }, [open, onClose])
 }
 
-// A click on the overlay closes the dialog; a click inside the dialog must not reach the overlay.
+/** A click on the overlay closes the dialog; a click inside the dialog must not reach the overlay. */
 function stopPropagation(event) {
   event.stopPropagation()
 }
@@ -263,6 +263,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer }) {
     <div className="drawer-overlay" onMouseDown={onClose}>
       <aside className="drawer" role="dialog" aria-modal="true" onMouseDown={stopPropagation}>
         <div className="modal-head">
+          {/* minWidth 0 keeps a long title from pushing the close button out. */}
           <div style={{ minWidth: 0 }}>
             <h3>{title}</h3>
             {subtitle && <div className="faint" style={{ fontSize: 12.5, marginTop: 2 }}>{subtitle}</div>}
@@ -286,12 +287,11 @@ export function ConfirmDialog({
   message,
   confirmText = 'Delete',
   busy,
-  variant = 'danger',
 }) {
   const footer = (
     <>
       <Button onClick={onClose} disabled={busy}>Cancel</Button>
-      <Button variant={variant} onClick={onConfirm} disabled={busy}>
+      <Button variant="danger" onClick={onConfirm} disabled={busy}>
         {busy ? 'Working…' : confirmText}
       </Button>
     </>
@@ -317,7 +317,6 @@ export function ConfirmDialog({
   )
 }
 
-/* --------------------------- State blocks --------------------------- */
 export function Loading({ label = 'Loading…' }) {
   return (
     <div className="loading-block">
@@ -334,6 +333,7 @@ export function EmptyState({ icon: Icon = Inbox, title = 'Nothing here yet', mes
     <div className="empty">
       <div className="e-icon"><Icon size={24} /></div>
       <h4>{title}</h4>
+      {/* pre-line keeps the line breaks that errMsg() adds for field errors. */}
       {message && (
         <p className="muted" style={{ maxWidth: 380, margin: '0 auto 14px', whiteSpace: 'pre-line' }}>
           {message}
@@ -356,17 +356,19 @@ export function LoadError({ error, onRetry, what = 'data' }) {
   )
 }
 
-export function NoAccess({ message = 'Your role does not have access to this page.' }) {
+export function NoAccess() {
   return (
     <Card>
-      <EmptyState icon={Lock} title="Access restricted" message={message} />
+      <EmptyState
+        icon={Lock}
+        title="Access restricted"
+        message="Your role does not have access to this page."
+      />
     </Card>
   )
 }
 
-/* ------------------------------ Table ------------------------------- */
-
-// columns: [{ label, num, width }] – `num` right-aligns the column, `width` fixes its width.
+/** columns: [{ label, num, width }]. num right-aligns the header only; rows add className="num" too. */
 export function Table({ columns, children }) {
   return (
     <div className="table-wrap">
@@ -424,24 +426,19 @@ export function Pager({ page, totalPages, totalElements, onPage, disabled }) {
   )
 }
 
-/* ------------------------------ Misc -------------------------------- */
-export function ProgressBar({ value, max = 100, tone }) {
+export function ProgressBar({ value, max = 100 }) {
   // Filled part in percent, kept between 0 and 100.
   let percent = 0
   if (max) {
     percent = Math.max(0, Math.min(100, (Number(value) / Number(max)) * 100))
   }
 
-  // Without a fixed tone the bar gets the warning colour from 70% and the danger colour from 90%.
-  let color = tone
-  if (!color) {
-    if (percent >= 90) {
-      color = 'var(--danger)'
-    } else if (percent >= 70) {
-      color = 'var(--warning)'
-    } else {
-      color = 'var(--success)'
-    }
+  // Success colour below 70%, warning colour from 70%, danger colour from 90%.
+  let color = 'var(--success)'
+  if (percent >= 90) {
+    color = 'var(--danger)'
+  } else if (percent >= 70) {
+    color = 'var(--warning)'
   }
 
   return (
@@ -463,14 +460,15 @@ export function KV({ label, children }) {
 
 /** Vertical timeline of tracking events [{status, location, description, recordedBy, timestamp}]. */
 export function Timeline({ events }) {
-  // Newest event first.
-  const list = [...(events || [])].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-  if (list.length === 0) {
+  // Newest first. Sort a copy, because sort() changes the array it is called on.
+  const sortedEvents = [...(events || [])]
+  sortedEvents.sort((first, second) => new Date(second.timestamp) - new Date(first.timestamp))
+  if (sortedEvents.length === 0) {
     return <p className="faint" style={{ fontSize: 13, margin: 0 }}>No tracking events yet.</p>
   }
   return (
     <ol className="timeline">
-      {list.map((entry, index) => (
+      {sortedEvents.map((entry, index) => (
         <li key={entry.id ?? index} className={index === 0 ? 'latest' : ''}>
           <span className="tl-dot" />
           <div className="row" style={{ justifyContent: 'space-between', gap: 10 }}>
@@ -491,6 +489,6 @@ export function Timeline({ events }) {
   )
 }
 
-export function SectionLabel({ children, style }) {
-  return <div className="section-label" style={style}>{children}</div>
+export function SectionLabel({ children }) {
+  return <div className="section-label">{children}</div>
 }

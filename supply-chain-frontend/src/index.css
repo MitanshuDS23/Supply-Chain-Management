@@ -63,6 +63,9 @@ input, select, textarea, button { font-family: inherit; font-size: 14px; }
 }
 .brand small { display: block; font-weight: 500; font-size: 11px; color: var(--text-faint); letter-spacing: .02em; }
 .nav { padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; }
+/* Hide the sidebar scrollbar. The menu still scrolls with the mouse wheel. */
+.nav { scrollbar-width: none; }
+.nav::-webkit-scrollbar { display: none; }
 .nav-section { font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: #5b6480; padding: 14px 12px 6px; }
 .nav a {
   display: flex; align-items: center; gap: 11px;

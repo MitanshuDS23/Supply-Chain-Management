@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+/** Database access for products. */
 public interface ProductRepository extends JpaRepository<Product, Long> {
 
     Page<Product> findByCategoryIgnoreCase(String category, Pageable pageable);
@@ -23,9 +24,8 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     long countBySupplierId(String supplierId);
 
     /**
-     * Copies a supplier rename into the denormalized supplierName of its products. The bulk update bypasses
-     * Hibernate's version handling, so it bumps the optimistic-lock version itself: a concurrent edit of one of
-     * these products that read the old row then fails with 409 instead of writing the old name back.
+     * Copies a supplier's new name into its products. Such an update query does not change the version by
+     * itself, so it adds 1 to it: an edit of one of these products that started before the rename then gets a 409.
      */
     @Modifying
     @Query("update Product p set p.supplierName = :name, p.version = p.version + 1 where p.supplierId = :supplierId")

@@ -16,10 +16,9 @@ import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.SecurityFilterChain;
 
 /**
- * Protects the Eureka registry with a username and password (HTTP Basic). They come from
- * {@code EUREKA_USERNAME} / {@code EUREKA_PASSWORD} (see application.properties) and every service sends them
- * inside its Eureka URL: {@code http://<user>:<password>@<host>:8761/eureka/}.
- * Only {@code /actuator/health/**} and {@code /actuator/info} are open, for health checks.
+ * HTTP Basic login (EUREKA_USERNAME / EUREKA_PASSWORD) for the Eureka registry; every service sends them in its
+ * Eureka URL (http://user:password@host:8761/eureka/). Only /actuator/health/** and /actuator/info are open.
+ * proxyBeanMethods = false: no proxy class, which is only needed when one bean method calls another.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableWebSecurity
@@ -35,20 +34,19 @@ public class EurekaSecurityConfig {
                 // Clients authenticate every call (heartbeats every 30 s): no HTTP session per request.
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // EndpointRequest finds the actuator URLs from the endpoint classes.
                         .requestMatchers(EndpointRequest.to(HealthEndpoint.class, InfoEndpoint.class)).permitAll()
                         // Error pages of requests that were already authorised (e.g. 404 on the dashboard).
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .anyRequest().authenticated())
+                // challenge (below) answers missing or wrong credentials.
                 .httpBasic(basic -> basic.authenticationEntryPoint(EurekaSecurityConfig::challenge));
         return http.build();
     }
 
-    /**
-     * Answers 401 with an empty body. A Eureka client would try to read an error page as registry data, so no
-     * body is sent. Browsers still show the login prompt for the dashboard.
-     */
+    /** 401 with an empty body: a Eureka client would read an error page as registry data. */
     private static void challenge(HttpServletRequest request, HttpServletResponse response,
-            AuthenticationException e) {
+            AuthenticationException authException) {
         response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Basic realm=\"" + REALM + "\"");
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
     }

@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 
 /**
- * Registers {@link RequestIdFilter} first in the servlet chain and forwards the id on Feign calls.
+ * Registers RequestIdFilter first in the servlet filter chain and forwards the id on Feign calls.
  * Loaded automatically in every servlet service.
  */
 @AutoConfiguration

@@ -10,23 +10,26 @@ import java.io.Writer;
 import java.util.Map;
 
 /**
- * Host-level error report valve that writes the common JSON error body instead of Tomcat's HTML page.
- *
- * <p>It only answers errors that reach the container with nothing written yet. In practice these are
- * requests that Tomcat rejects before Spring sees them, for example a URL with {@code %5C}, {@code %00}, a
- * malformed {@code %} escape, or raw characters that are not allowed in a URL. Errors that Spring handles
- * (through {@link GlobalExceptionHandler} or the {@code /error} controller) already have a body, so this
- * valve leaves them alone.
+ * Writes the common JSON error body instead of Tomcat's HTML error page, for errors that reach Tomcat with nothing
+ * written yet: in practice URLs Tomcat rejects before Spring sees them (%5C, %00, a broken % escape, bad characters).
  */
 public class JsonErrorReportValve extends ErrorReportValve {
 
+    /** Tomcat creates this valve itself from its class name, so Spring cannot inject its ObjectMapper here. */
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Override
     protected void report(Request request, Response response, Throwable throwable) {
         int status = response.getStatus();
-        boolean nothingToReport = status < 400 || response.getContentWritten() > 0 || !response.setErrorReported();
-        if (nothingToReport) {
+        if (status < 400) {
+            return; // not an error
+        }
+        if (response.getContentWritten() > 0) {
+            return; // a body was already written, for example by Spring
+        }
+        // marks the error as reported; returns false if there is no error or it was reported already
+        boolean firstToReport = response.setErrorReported();
+        if (!firstToReport) {
             return;
         }
         String reason = ErrorBody.reasonPhrase(status);

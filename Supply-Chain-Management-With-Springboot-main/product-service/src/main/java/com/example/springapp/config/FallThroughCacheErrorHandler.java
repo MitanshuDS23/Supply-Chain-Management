@@ -6,9 +6,8 @@ import org.springframework.cache.interceptor.CacheErrorHandler;
 import org.springframework.core.NestedExceptionUtils;
 
 /**
- * A cache problem (for example Redis is down) must never fail a request. The error is only logged and the
- * code carries on as if there were no cache: the product is read from the database instead.
- * A failed evict/clear is logged as ERROR because an old entry can then be served until it expires.
+ * Logs cache errors instead of throwing them: a cache problem (for example Redis is down) never fails a
+ * request. A failed evict or clear is logged as ERROR, because an old entry can then be served until it expires.
  */
 @Slf4j
 public class FallThroughCacheErrorHandler implements CacheErrorHandler {
@@ -43,7 +42,11 @@ public class FallThroughCacheErrorHandler implements CacheErrorHandler {
 
     /** The error and, when there is one, its root cause, for the log line. */
     static String describe(RuntimeException exception) {
-        Throwable root = NestedExceptionUtils.getMostSpecificCause(exception);
-        return root == exception ? exception.toString() : exception + " (cause: " + root + ")";
+        Throwable rootCause = NestedExceptionUtils.getMostSpecificCause(exception);
+        if (rootCause == exception) {
+            // there is no deeper cause
+            return exception.toString();
+        }
+        return exception + " (cause: " + rootCause + ")";
     }
 }

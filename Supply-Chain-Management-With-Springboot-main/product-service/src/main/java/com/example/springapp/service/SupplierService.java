@@ -31,7 +31,8 @@ public class SupplierService {
     private final SupplierRepository supplierRepository;
     private final ProductRepository productRepository;
 
-    /** Creates a supplier. Without an id in the request the next free "SUP-xxxx" id is used. */
+    // Create, update and delete
+
     @Transactional
     public Supplier createSupplier(SupplierCreateRequest request) {
         String id = trimToNull(request.id());
@@ -53,19 +54,18 @@ public class SupplierService {
         return saved;
     }
 
-    /**
-     * Changes only the fields that are present in the request. A new name is also copied to the supplier's
-     * products, so the whole product cache is cleared.
-     */
+    /** A new name is also copied to the supplier's products, so the whole product cache is cleared. */
     @Transactional
     @CacheEvict(cacheNames = ProductService.CACHE, allEntries = true)
     public Supplier updateSupplier(String id, SupplierUpdateRequest request) {
         Supplier supplier = findSupplier(id);
-        boolean nameChanged = request.name() != null && !request.name().trim().equals(supplier.getName());
-        if (nameChanged) {
-            supplier.setName(request.name().trim());
-            int renamed = productRepository.updateSupplierName(id, supplier.getName());
-            log.info("Supplier {} renamed; updated supplierName on {} product(s)", id, renamed);
+        if (request.name() != null) {
+            String newName = request.name().trim();
+            if (!newName.equals(supplier.getName())) {
+                supplier.setName(newName);
+                int renamedProducts = productRepository.updateSupplierName(id, newName);
+                log.info("Supplier {} renamed; updated supplierName on {} product(s)", id, renamedProducts);
+            }
         }
         if (request.contactPerson() != null) {
             supplier.setContactPerson(trimToNull(request.contactPerson()));
@@ -82,23 +82,32 @@ public class SupplierService {
         if (request.rating() != null) {
             supplier.setRating(request.rating());
         }
+        // saveAndFlush: a version conflict (409) is thrown here, not later at commit
         return supplierRepository.saveAndFlush(supplier);
     }
 
-    /** Deletes the supplier. Not allowed (409) while products still use it. */
+    @Transactional
+    public Supplier updateSupplierRating(String id, double rating) {
+        Supplier supplier = findSupplier(id);
+        supplier.setRating(rating);
+        // saveAndFlush, for the same reason as in updateSupplier
+        return supplierRepository.saveAndFlush(supplier);
+    }
+
     @Transactional
     public void deleteSupplier(String id) {
-        // The row is locked so that no product can be linked to the supplier while it is being deleted.
-        Supplier supplier = supplierRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Supplier not found with id: " + id));
-        long products = productRepository.countBySupplierId(id);
-        if (products > 0) {
-            throw new ConflictException("Supplier " + id + " is referenced by " + products
+        // locked, so no product can be linked to the supplier while it is deleted
+        Supplier supplier = supplierRepository.findByIdForUpdate(id).orElseThrow(() -> notFound(id));
+        long productCount = productRepository.countBySupplierId(id);
+        if (productCount > 0) {
+            throw new ConflictException("Supplier " + id + " is referenced by " + productCount
                     + " product(s); reassign or delete them first");
         }
         supplierRepository.delete(supplier);
         log.info("Deleted supplier {}", id);
     }
+
+    // Queries
 
     @Transactional(readOnly = true)
     public Supplier getSupplierById(String id) {
@@ -110,14 +119,6 @@ public class SupplierService {
         return supplierRepository.findAll(Paging.of(pageNo, pageSize, Sort.by("id"))).getContent();
     }
 
-    @Transactional
-    public Supplier updateSupplierRating(String id, double rating) {
-        Supplier supplier = findSupplier(id);
-        supplier.setRating(rating);
-        return supplierRepository.saveAndFlush(supplier);
-    }
-
-    /** Suppliers with at least the given rating, best first. */
     @Transactional(readOnly = true)
     public List<Supplier> getTopRatedSuppliers(double minRating, int pageNo, int pageSize) {
         Sort bestFirst = Sort.by(Sort.Direction.DESC, "rating").and(Sort.by("id"));
@@ -125,9 +126,14 @@ public class SupplierService {
                 .getContent();
     }
 
+    // Helpers
+
     private Supplier findSupplier(String id) {
-        return supplierRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Supplier not found with id: " + id));
+        return supplierRepository.findById(id).orElseThrow(() -> notFound(id));
+    }
+
+    private static ResourceNotFoundException notFound(String id) {
+        return new ResourceNotFoundException("Supplier not found with id: " + id);
     }
 
     /** Next free id of the form SUP-1001, SUP-1002, ... */

@@ -13,18 +13,19 @@ export function useDebounced(value, delay = 300) {
 }
 
 /**
- * Runs `fn` whenever `deps` change and keeps only the latest response
- * (older in-flight responses are ignored, so fast filter changes cannot race).
+ * Calls `loadData` on mount and again whenever `deps` change. Only the answer to the newest call
+ * is used, so quick filter changes cannot show an older result.
+ * `onError(error)` is called when loading fails, except for a 401.
  * Returns { data, loading, error, reload, setData }.
  */
-export function useLoader(fn, deps, { onError, initial } = {}) {
-  const [state, setState] = useState({ data: initial, loading: true, error: null })
-  // Number of the newest request. An answer is only used when it belongs to that request.
+export function useLoader(loadData, deps, { onError } = {}) {
+  const [state, setState] = useState({ data: undefined, loading: true, error: null })
+  // Number of the newest request.
   const newestRequest = useRef(0)
-  // Keep the newest `fn` and `onError` in refs, so `reload` itself never has to change.
-  const fnRef = useRef(fn)
+  // Keep the newest `loadData` and `onError` in refs, so `reload` itself never has to change.
+  const loadDataRef = useRef(loadData)
   const onErrorRef = useRef(onError)
-  fnRef.current = fn
+  loadDataRef.current = loadData
   onErrorRef.current = onError
 
   const reload = useCallback(async () => {
@@ -32,7 +33,7 @@ export function useLoader(fn, deps, { onError, initial } = {}) {
     const thisRequest = newestRequest.current
     setState((previous) => ({ ...previous, loading: true }))
     try {
-      const data = await fnRef.current()
+      const data = await loadDataRef.current()
       if (thisRequest === newestRequest.current) {
         setState({ data, loading: false, error: null })
       }
@@ -40,14 +41,14 @@ export function useLoader(fn, deps, { onError, initial } = {}) {
       if (thisRequest === newestRequest.current) {
         setState((previous) => ({ ...previous, loading: false, error }))
         // 401 is handled globally (session expired → /login); don't stack a second toast.
-        if (statusOf(error) !== 401) {
-          onErrorRef.current?.(error)
+        if (statusOf(error) !== 401 && onErrorRef.current) {
+          onErrorRef.current(error)
         }
       }
     }
   }, [])
 
-  // Load on mount and again whenever one of the `deps` changes.
+  // Load on mount and when `deps` change. The lint rule cannot check a list passed in as a variable.
   useEffect(() => {
     reload()
   }, deps) // eslint-disable-line react-hooks/exhaustive-deps
@@ -68,10 +69,13 @@ export function useLoader(fn, deps, { onError, initial } = {}) {
   return { ...state, reload, setData }
 }
 
-/** If the current page ran past the end (e.g. its last row was deleted), step back to the last page. */
+/**
+ * If the current page ran past the end (e.g. its last row was deleted), step back to the last page.
+ * `data` is a page ({ items, totalPages, ... }); `page` is the page number, starting at 0.
+ */
 export function useClampPage(data, page, setPage) {
   useEffect(() => {
-    // Nothing to do while loading, on the first page, or when the page has rows.
+    // Nothing to do when there is no page data (yet), on the first page, or when the page has rows.
     if (!data || page <= 0 || data.items?.length) return
     const lastPage = Math.max(0, (data.totalPages || 0) - 1)
     if (page > lastPage) {

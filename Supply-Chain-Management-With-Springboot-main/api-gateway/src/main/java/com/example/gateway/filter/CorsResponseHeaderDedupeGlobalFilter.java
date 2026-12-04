@@ -15,14 +15,14 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Makes sure a response carries each CORS header only once. The gateway adds the CORS headers first and the
- * headers of the service's answer are added after them, so a header such as {@code Vary} can appear twice.
- *
- * <p>It is used instead of Spring Cloud Gateway's {@code DedupeResponseHeader} filter, which failed on
- * circuit-breaker fallback responses because it ran after the response was already written. This filter does
- * its work in {@link ServerHttpResponse#beforeCommit}, while the headers can still be changed.
+ * Makes sure a response carries each CORS header only once (the gateway and the service both add them, so Vary can
+ * appear twice). Replaces Spring Cloud Gateway's DedupeResponseHeader filter, which failed on circuit-breaker
+ * fallbacks because it ran too late; this one works in beforeCommit, while the headers can still be changed.
  */
 public class CorsResponseHeaderDedupeGlobalFilter implements GlobalFilter, Ordered {
+
+    /** First, so that beforeCommit is registered before any later filter answers. */
+    public static final int ORDER = Ordered.HIGHEST_PRECEDENCE;
 
     /** Keep the first value (the gateway's own). */
     static final List<String> RETAIN_FIRST = List.of(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -30,7 +30,7 @@ public class CorsResponseHeaderDedupeGlobalFilter implements GlobalFilter, Order
 
     @Override
     public int getOrder() {
-        return Ordered.HIGHEST_PRECEDENCE;
+        return ORDER;
     }
 
     @Override
