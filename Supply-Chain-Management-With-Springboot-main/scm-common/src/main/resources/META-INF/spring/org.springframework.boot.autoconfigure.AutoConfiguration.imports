@@ -1,3 +1,5 @@
+# Spring Boot reads this file at startup and loads every class listed below
+# in each service that depends on scm-common. No @Import is needed.
 com.example.common.security.SecurityAutoConfiguration
 com.example.common.web.GlobalExceptionHandler
 com.example.common.events.KafkaCommonAutoConfiguration

@@ -22,12 +22,16 @@ const cardLogoStyle = {
   color: '#fff',
 }
 
-/** Shared two-column frame for the sign-in and sign-up pages. */
+/**
+ * Shared two-column frame for the sign-in and sign-up pages.
+ * `active` is the tab to highlight: 'signin' or 'signup'.
+ */
 export default function AuthShell({ active, children }) {
   return (
     <div className="login-wrap">
       <div className="login-hero">
         <div className="glow" />
+        {/* position: relative keeps the next three blocks in front of the absolutely positioned glow. */}
         <div className="row" style={{ gap: 12, position: 'relative' }}>
           <div className="logo" style={heroLogoStyle}><Boxes size={22} /></div>
           <strong style={{ fontSize: 18 }}>SupplyChain</strong>

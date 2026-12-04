@@ -6,8 +6,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Publishes product lifecycle events keyed by product id. Delegates to the shared
- * {@link EventPublisher}: sent after the surrounding transaction commits, never throws.
+ * Sends product events to Kafka (the product id is the message key) through the shared EventPublisher of
+ * scm-common, which waits for the commit of a running transaction and never throws.
  */
 @Component
 public class ProductEventPublisher {
@@ -25,7 +25,6 @@ public class ProductEventPublisher {
         eventPublisher.publish(topic, product.getId(), ProductEvent.of(type, product));
     }
 
-    /** CREATED event carrying the initial stock settings (fallback for inventory provisioning). */
     public void publishCreated(Product product, int initialStock, int reorderLevel, int maxCapacity) {
         eventPublisher.publish(topic, product.getId(),
                 ProductEvent.created(product, initialStock, reorderLevel, maxCapacity));

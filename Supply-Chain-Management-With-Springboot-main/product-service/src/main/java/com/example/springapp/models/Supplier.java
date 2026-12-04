@@ -17,13 +17,9 @@ import org.hibernate.annotations.DynamicUpdate;
 import org.springframework.data.domain.Persistable;
 
 /**
- * A supplier (table "suppliers"). Its id is a text we choose ourselves, for example SUP-1001.
- *
- * <p>Because we set the id ourselves, Spring Data cannot tell a new supplier from an existing one and would
- * overwrite an existing row with the same id. {@link Persistable#isNew()} tells it: a supplier made with
- * {@link #newSupplier} is new and is always inserted.
- *
- * <p>{@code @Version} protects against lost updates, as in {@link Product}.
+ * A supplier (table "suppliers"). Its id is a text we choose ourselves (for example SUP-1001), so Spring Data
+ * would treat a new supplier as existing and could overwrite a row with the same id. Persistable lets save()
+ * ask isNew() instead.
  */
 @Entity
 @Table(name = "suppliers")
@@ -53,18 +49,19 @@ public class Supplier implements Persistable<String> {
 
     private Double rating;
 
-    /** Optimistic-lock version, managed by Hibernate; existing rows get 0 from the column default. */
+    /** Lost-update check, the same as the version of Product. */
     @Version
     @Column(nullable = false, columnDefinition = "bigint not null default 0")
     @Setter(AccessLevel.NONE)
     private long version;
 
+    /** True from newSupplier(id) until the first save. Memory only: no column, no getter (so not in the JSON). */
     @Transient
     @Getter(AccessLevel.NONE)
     @Setter(AccessLevel.NONE)
     private boolean newEntity;
 
-    /** A supplier that has not been stored yet; {@code save()} will persist (INSERT) it. */
+    /** A supplier that is not stored yet: save() will INSERT it. */
     public static Supplier newSupplier(String id) {
         Supplier supplier = new Supplier();
         supplier.id = id;
@@ -72,12 +69,14 @@ public class Supplier implements Persistable<String> {
         return supplier;
     }
 
+    /** save() asks this: true = INSERT, false = UPDATE. JsonIgnore keeps it out of the JSON. */
     @Override
     @JsonIgnore
     public boolean isNew() {
         return newEntity;
     }
 
+    /** JPA calls this after a load or an insert: from then on the supplier is not new. */
     @PostLoad
     @PostPersist
     void markStored() {

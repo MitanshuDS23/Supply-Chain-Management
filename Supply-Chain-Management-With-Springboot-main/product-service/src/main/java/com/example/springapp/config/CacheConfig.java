@@ -21,38 +21,43 @@ import org.springframework.data.redis.serializer.Jackson2JsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext.SerializationPair;
 
 /**
- * Turns on the product cache. {@code spring.cache.type} chooses where it lives: "simple" (in memory, the
- * default) or "redis".
- * <ul>
- * <li>The cache is cleared only after the database transaction has committed (that is what the order
- * number below does), so an old value is never cached again by a request running at the same moment.</li>
- * <li>A cache problem never fails a request, see {@link FallThroughCacheErrorHandler}.</li>
- * <li>In Redis the products are stored as plain JSON.</li>
- * </ul>
+ * Turns on the product cache. spring.cache.type chooses where it lives: "simple" (in memory, the default)
+ * or "redis". The order number on EnableCaching puts the cache around the database transaction, so an entry
+ * is removed only after the commit. If it were removed earlier, a parallel request could cache the old row again.
  */
 @Configuration
 @EnableCaching(order = Ordered.LOWEST_PRECEDENCE - 10)
 public class CacheConfig implements CachingConfigurer {
 
+    /** From CachingConfigurer: every cache error goes to this handler, which only logs it. */
     @Override
     public CacheErrorHandler errorHandler() {
         return new FallThroughCacheErrorHandler();
     }
 
-    /** Only used when the cache is Redis (spring.cache.type=redis): store products as JSON. */
+    /** Only used with spring.cache.type=redis: stores the products as JSON. */
     @Bean
     public RedisCacheManagerBuilderCustomizer productCacheJsonSerialization(
             ObjectProvider<CacheProperties> cacheProperties) {
         return builder -> {
-            CacheProperties.Redis redisSettings = cacheProperties.getIfAvailable(CacheProperties::new).getRedis();
-            builder.withCacheConfiguration(ProductService.CACHE, productCacheConfiguration(redisSettings));
+            // the spring.cache.* settings, or the defaults
+            CacheProperties properties = cacheProperties.getIfAvailable();
+            if (properties == null) {
+                properties = new CacheProperties();
+            }
+            RedisCacheConfiguration configuration = productCacheConfiguration(properties.getRedis());
+            builder.withCacheConfiguration(ProductService.CACHE, configuration);
         };
     }
 
-    /** The Redis cache settings from application.properties (TTL, key prefix, null values) plus the JSON format. */
+    /**
+     * Spring Boot does not apply spring.cache.redis.* (TTL, key prefix, null values) to a cache with its own
+     * settings, so that is done here by hand.
+     */
     static RedisCacheConfiguration productCacheConfiguration(CacheProperties.Redis redis) {
         RedisCacheConfiguration config = RedisCacheConfiguration.defaultCacheConfig()
                 .serializeValuesWith(SerializationPair.fromSerializer(productSerializer()));
+        // each call returns a new copy, so we keep the result
         if (redis.getTimeToLive() != null) {
             config = config.entryTtl(redis.getTimeToLive());
         }
@@ -68,9 +73,10 @@ public class CacheConfig implements CachingConfigurer {
         return config;
     }
 
-    /** Reads and writes a Product as JSON. It can only ever produce a Product, never another class. */
+    /** A Product as JSON. Reading can only ever produce a Product, never another class. */
     public static Jackson2JsonRedisSerializer<Product> productSerializer() {
         ObjectMapper mapper = JsonMapper.builder()
+                // dates as text ("2026-11-16T10:15:30"), not as an array of numbers
                 .addModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
                 // entries written by a newer instance (extra fields) must still be readable during a rollout

@@ -12,14 +12,9 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Request correlation for every service. The API gateway assigns each request an {@code X-Request-Id}; this filter
- * takes it (or generates one when a service is called directly), puts it in the logging MDC under
- * {@value #MDC_KEY} so every log line of the request carries it, echoes it on the response, and lets
- * {@link GlobalExceptionHandler} add it to error bodies. Feign calls forward it downstream
- * ({@link RequestIdAutoConfiguration}).
- * <p>
- * To debug a failed request: take the {@code requestId} from the error response (or the browser's network tab)
- * and search every service log for it.
+ * Gives every request an id, so it can be followed through the logs of all services: the gateway's X-Request-Id,
+ * or a new one if that is missing or unsafe. The id goes into the logging MDC ("requestId"), the response header
+ * and error bodies, and Feign calls pass it on. To debug a failed request, search the logs for its requestId.
  */
 public class RequestIdFilter extends OncePerRequestFilter {
 
@@ -42,10 +37,14 @@ public class RequestIdFilter extends OncePerRequestFilter {
     }
 
     static String resolve(String incoming) {
-        return incoming != null && VALID_ID.matcher(incoming).matches() ? incoming : UUID.randomUUID().toString();
+        boolean usable = incoming != null && VALID_ID.matcher(incoming).matches();
+        if (usable) {
+            return incoming;
+        }
+        return UUID.randomUUID().toString();
     }
 
-    /** The current request's id, or {@code null} outside a request (e.g. in a Kafka listener). */
+    /** The current request's id, or null outside a request (for example in a Kafka listener). */
     public static String current() {
         return MDC.get(MDC_KEY);
     }

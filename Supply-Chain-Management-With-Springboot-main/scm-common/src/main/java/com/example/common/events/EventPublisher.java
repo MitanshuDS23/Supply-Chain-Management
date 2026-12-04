@@ -11,14 +11,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Sends events to Kafka. It never fails or slows down the business operation:
- * <ul>
- * <li>inside a database transaction the event is sent only after the commit, so a rolled-back change
- * never produces an event;</li>
- * <li>events are sent one by one on a single background thread, so they keep their order and a slow or
- * stopped Kafka never blocks a request;</li>
- * <li>if Kafka is down the problem is logged, not thrown.</li>
- * </ul>
+ * Sends events to Kafka without failing or slowing down the business operation. Inside a database transaction
+ * the event is sent only after the commit, so a rolled-back change produces no event. One background thread sends
+ * the events in order, so a slow or stopped Kafka never blocks a request. Send errors are logged, not thrown.
  */
 @Slf4j
 @RequiredArgsConstructor
@@ -26,10 +21,9 @@ public class EventPublisher {
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
-    /** One background thread, so events go out in the order they were published. */
     private final ExecutorService sender = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "scm-event-publisher");
-        thread.setDaemon(true);
+        thread.setDaemon(true); // a daemon thread does not keep the JVM running at shutdown
         return thread;
     });
 
@@ -66,6 +60,7 @@ public class EventPublisher {
 
     private void send(String topic, String key, Object event) {
         try {
+            // send() does not wait for Kafka's answer: whenComplete runs later, when the result is known
             kafkaTemplate.send(topic, key, event).whenComplete((result, error) -> {
                 if (error != null) {
                     log.warn("Kafka publish to '{}' failed (key={}): {}", topic, key, error.getMessage());

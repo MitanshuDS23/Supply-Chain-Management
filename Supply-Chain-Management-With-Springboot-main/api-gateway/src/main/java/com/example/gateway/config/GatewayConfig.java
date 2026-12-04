@@ -33,10 +33,13 @@ import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
 import java.time.Duration;
 
 /**
- * Creates the gateway's filters and helpers. {@link JwtService} comes from scm-common but is created here by
- * hand, because the gateway does not use Spring Security (scm-common's security setup is for the services).
+ * Creates the gateway's filters and helpers. Order for a request: CorrelationIdWebFilter, MalformedPathWebFilter,
+ * route lookup and CORS check (pre-flights are answered there), then, only for a routed request,
+ * CorsResponseHeaderDedupeGlobalFilter, AuthRateLimitGlobalFilter, JwtAuthenticationGlobalFilter, the filters from
+ * application.yml and the service. JwtService (scm-common) is made here by hand: the gateway has no Spring Security.
  */
 @Configuration
+// ServerProperties and WebProperties: needed by the JSON error handler bean below.
 @EnableConfigurationProperties({ JwtProperties.class, GatewayProperties.class, ServerProperties.class,
         WebProperties.class })
 @Slf4j
@@ -48,8 +51,8 @@ public class GatewayConfig {
     }
 
     /**
-     * Makes the gateway's own error responses JSON. It has the same order as Spring Boot's error handler,
-     * which is not created because this bean exists.
+     * Makes the gateway's own errors JSON. Because this bean exists, Spring Boot skips its own handler (order -1);
+     * order -2 also puts this one before WebFlux's status handler (order 0).
      */
     @Bean
     @Order(-2)
@@ -69,11 +72,7 @@ public class GatewayConfig {
         return new JwtAuthenticationGlobalFilter(jwtService, properties.getSecurity().isRejectServiceTokens());
     }
 
-    /**
-     * Finds the real client IP (for rate limiting and the access log). The X-Real-IP / X-Forwarded-For headers
-     * are believed only when the request comes from one of {@code gateway.rate-limit.trusted-proxies}; the
-     * deprecated {@code trust-forwarded-for=true} adds the private and loopback networks to that list.
-     */
+    /** The deprecated trust-forwarded-for=true adds the private and loopback networks to the trusted proxies. */
     @Bean
     public ClientIpResolver clientIpResolver(GatewayProperties properties) {
         GatewayProperties.RateLimit rateLimit = properties.getRateLimit();
@@ -108,7 +107,6 @@ public class GatewayConfig {
         return new CorrelationIdWebFilter(clientIpResolver);
     }
 
-    /** Suspicious URLs ("//", "/../", %2F ...) are answered with a JSON 400 before routing. */
     @Bean
     public MalformedPathWebFilter malformedPathWebFilter(GlobalCorsProperties globalCorsProperties) {
         UrlBasedCorsConfigurationSource cors = new UrlBasedCorsConfigurationSource();
@@ -116,40 +114,46 @@ public class GatewayConfig {
         return new MalformedPathWebFilter(cors);
     }
 
-    /** Removes duplicate CORS headers from responses (used instead of the DedupeResponseHeader filter). */
     @Bean
     public CorsResponseHeaderDedupeGlobalFilter corsResponseHeaderDedupeGlobalFilter() {
         return new CorsResponseHeaderDedupeGlobalFilter();
     }
 
     /**
-     * The circuit breaker and timeout used by every route.
-     * <ul>
-     * <li>The timeout is longer than the HTTP client's response timeout (30 s), so a slow but healthy call is
-     * not cut off.</li>
-     * <li>"No instance registered" ({@link NotFoundException}) still gets the 503 fallback but is not counted as
-     * a failure, so the breaker does not stay open after a service that was still starting has registered.</li>
-     * </ul>
+     * Circuit breaker and timeout of every route. The timeout is longer than the HTTP client's (30 s), so slow but
+     * healthy calls finish. NotFoundException (no instance registered yet) gets the 503 fallback but is not counted
+     * as a failure, so a service that is still starting does not leave the breaker open.
      */
     @Bean
     public Customizer<ReactiveResilience4JCircuitBreakerFactory> defaultCircuitBreakerCustomizer(
             GatewayProperties properties) {
         GatewayProperties.CircuitBreaker settings = properties.getCircuitBreaker();
-        return factory -> factory.configureDefault(id -> new Resilience4JConfigBuilder(id)
-                .timeLimiterConfig(TimeLimiterConfig.custom()
-                        .timeoutDuration(settings.getTimeout())
-                        .cancelRunningFuture(true)
-                        .build())
-                .circuitBreakerConfig(CircuitBreakerConfig.custom()
-                        .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
-                        .slidingWindowSize(settings.getSlidingWindowSize())
-                        .minimumNumberOfCalls(settings.getMinimumNumberOfCalls())
-                        .failureRateThreshold(settings.getFailureRateThreshold())
-                        .waitDurationInOpenState(settings.getWaitDurationInOpenState())
-                        .permittedNumberOfCallsInHalfOpenState(3)
-                        .automaticTransitionFromOpenToHalfOpenEnabled(true)
-                        .ignoreExceptions(NotFoundException.class)
-                        .build())
+        // Spring calls the outer lambda once; the factory calls the inner one once per breaker name
+        // (the "name" of a CircuitBreaker filter in application.yml).
+        return factory -> factory.configureDefault(breakerName -> new Resilience4JConfigBuilder(breakerName)
+                .timeLimiterConfig(timeLimiterConfig(settings))
+                .circuitBreakerConfig(circuitBreakerConfig(settings))
                 .build());
+    }
+
+    /** How long a call to a service may take. */
+    private static TimeLimiterConfig timeLimiterConfig(GatewayProperties.CircuitBreaker settings) {
+        return TimeLimiterConfig.custom()
+                .timeoutDuration(settings.getTimeout())
+                .cancelRunningFuture(true)
+                .build();
+    }
+
+    private static CircuitBreakerConfig circuitBreakerConfig(GatewayProperties.CircuitBreaker settings) {
+        return CircuitBreakerConfig.custom()
+                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
+                .slidingWindowSize(settings.getSlidingWindowSize())
+                .minimumNumberOfCalls(settings.getMinimumNumberOfCalls())
+                .failureRateThreshold(settings.getFailureRateThreshold())
+                .waitDurationInOpenState(settings.getWaitDurationInOpenState())
+                .permittedNumberOfCallsInHalfOpenState(3)
+                .automaticTransitionFromOpenToHalfOpenEnabled(true)
+                .ignoreExceptions(NotFoundException.class)
+                .build();
     }
 }

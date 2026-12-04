@@ -7,9 +7,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Builds the JSON error body that every service returns:
- * {@code {timestamp, status, error, message, path}}, plus {@code requestId} where one is known.
- * Kept in one place so that all error responses look the same.
+ * Builds the JSON error body that every service returns: timestamp, status, error, message and path, plus
+ * requestId where one is known. Kept in one place so that all error responses look the same.
  */
 public final class ErrorBody {
 
@@ -27,10 +26,7 @@ public final class ErrorBody {
         return body;
     }
 
-    /**
-     * The basic fields plus the id of the request being handled, if there is one. Search the service logs for
-     * that id to find the cause of the error.
-     */
+    /** The basic fields plus the current request's id, if there is one (search the logs for it to find the cause). */
     public static Map<String, Object> withRequestId(int status, String error, String message, String path) {
         Map<String, Object> body = of(status, error, message, path);
         String requestId = RequestIdFilter.current();

@@ -1,16 +1,16 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { LogIn } from 'lucide-react'
-import { Auth, errMsg } from '../api/client.js'
+import { Auth, errMsg, statusOf } from '../api/client.js'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useToast } from '../components/Toast.jsx'
 import { Field, Input, Button } from '../components/ui.jsx'
 import AuthShell from '../components/AuthShell.jsx'
 
-// Text to show when signing in failed.
 function signinErrorText(err) {
+  const backendMessage = err?.response?.data?.message
   // A 401 without a message from the backend means the username or password was wrong.
-  if (err?.response?.status === 401 && !err.response.data?.message) {
+  if (statusOf(err) === 401 && !backendMessage) {
     return 'Invalid username/email or password'
   }
   return errMsg(err)
@@ -34,6 +34,7 @@ export default function Login() {
     setError('')
     setBusy(true)
     try {
+      // Auth.login sends the request; login() from useAuth then saves the session and returns the user.
       const response = await Auth.login(form.identifier, form.password)
       const user = login(response)
       toast.success('Welcome back', `Signed in as ${user.fullName || user.id}`)
@@ -48,6 +49,7 @@ export default function Login() {
 
   return (
     <AuthShell active="signin">
+      {/* pre-line keeps the line breaks: errMsg puts every field error on its own line. */}
       {error && <div className="alert alert-error" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
       <form onSubmit={doSignin}>
         <Field label="Username or email">
@@ -56,7 +58,7 @@ export default function Login() {
             autoComplete="username"
             placeholder="username or you@example.com"
             value={form.identifier}
-            onChange={(e) => setForm({ ...form, identifier: e.target.value })}
+            onChange={(event) => setForm({ ...form, identifier: event.target.value })}
             required
           />
         </Field>
@@ -66,7 +68,7 @@ export default function Login() {
             autoComplete="current-password"
             placeholder="••••••••"
             value={form.password}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            onChange={(event) => setForm({ ...form, password: event.target.value })}
             required
           />
         </Field>

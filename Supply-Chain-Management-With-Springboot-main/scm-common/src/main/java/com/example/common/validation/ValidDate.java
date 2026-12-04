@@ -14,10 +14,8 @@ import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
 
 /**
- * The date (LocalDate, LocalDateTime, OffsetDateTime, ...) must fall between {@link #minYear()} and
- * {@link #maxYear()}. Java accepts years far beyond what MySQL DATE/DATETIME columns can store; without
- * this check such a value fails at INSERT time instead of being reported as a validation error.
- * Null is valid (combine with {@code @NotNull} if required).
+ * Checks that a date's year is between minYear and maxYear (1900 to 9999 by default), so a year that MySQL cannot
+ * store is a validation error instead of a failed INSERT. null is valid; add @NotNull if the field is required.
  */
 @Documented
 @Constraint(validatedBy = ValidDate.Validator.class)
@@ -31,27 +29,30 @@ public @interface ValidDate {
 
     int maxYear() default 9999;
 
+    /** groups and payload are required on every validation annotation; not used here. */
     Class<?>[] groups() default {};
 
     Class<? extends Payload>[] payload() default {};
 
+    /** TemporalAccessor is the common type of LocalDate, LocalDateTime, OffsetDateTime, ... */
     class Validator implements ConstraintValidator<ValidDate, TemporalAccessor> {
-        private int min;
-        private int max;
+        private int minYear;
+        private int maxYear;
 
         @Override
         public void initialize(ValidDate annotation) {
-            this.min = annotation.minYear();
-            this.max = annotation.maxYear();
+            this.minYear = annotation.minYear();
+            this.maxYear = annotation.maxYear();
         }
 
         @Override
         public boolean isValid(TemporalAccessor value, ConstraintValidatorContext context) {
+            // null is valid, and so is a type without a year (for example LocalTime)
             if (value == null || !value.isSupported(ChronoField.YEAR)) {
                 return true;
             }
             int year = value.get(ChronoField.YEAR);
-            return year >= min && year <= max;
+            return year >= minYear && year <= maxYear;
         }
     }
 }

@@ -20,20 +20,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Refuses suspicious request paths with a JSON 400 "Malformed request URL" before anything else looks at
- * them. The services refuse the same URLs (Spring Security's firewall), so a URL gets the same answer through
- * the gateway as on a service's own port.
- *
- * <p>Refused, looking at the path only (never the query string):
- * <ul>
- * <li>empty parts ({@code //}) and {@code .} / {@code ..} parts ({@code /./}, {@code /../});</li>
- * <li>{@code ;} and backslashes;</li>
- * <li>encoded {@code / \ . % ;}, NUL, CR and LF ({@code %2F %5C %2E %25 %3B %00 %0D %0A}, any case);</li>
- * <li>characters that are not printable ASCII.</li>
- * </ul>
- *
- * <p>It runs right after {@link CorrelationIdWebFilter}, so the 400 still has an {@code X-Request-Id} and is
- * logged. CORS pre-flight requests are let through, and the 400 gets the CORS headers so a browser can read it.
+ * Refuses suspicious paths with a JSON 400 "Malformed request URL" before routing. Refused (path only, never
+ * the query string): "//", "." and ".." parts, ";", backslashes, the codes in FORBIDDEN_ENCODED, spaces and anything
+ * else that is not printable ASCII. The services refuse the same URLs (Spring Security's firewall), so the answer is
+ * the same as on a service's own port. Runs right after CorrelationIdWebFilter, so the 400 has an X-Request-Id and
+ * is logged. Pre-flights are let through; for an allowed origin the 400 gets CORS headers, so a browser can read it.
  */
 @Slf4j
 public class MalformedPathWebFilter implements WebFilter, Ordered {
@@ -41,7 +32,7 @@ public class MalformedPathWebFilter implements WebFilter, Ordered {
     public static final int ORDER = CorrelationIdWebFilter.ORDER + 1;
     public static final String MESSAGE = "Malformed request URL";
 
-    /** Lower-case; the raw path is compared case-insensitively. */
+    /** The encoded forms of / \ . % ; NUL CR LF. Lower-case; the raw path is compared case-insensitively. */
     private static final List<String> FORBIDDEN_ENCODED = List.of("%2f", "%5c", "%2e", "%25", "%3b", "%00", "%0d", "%0a");
 
     @Nullable
@@ -52,7 +43,6 @@ public class MalformedPathWebFilter implements WebFilter, Ordered {
         this(null);
     }
 
-    /** @param corsConfigurationSource the gateway's global CORS configuration (for the CORS headers of the 400) */
     public MalformedPathWebFilter(@Nullable CorsConfigurationSource corsConfigurationSource) {
         this.corsConfigurationSource = corsConfigurationSource;
     }
@@ -74,7 +64,7 @@ public class MalformedPathWebFilter implements WebFilter, Ordered {
         return ErrorResponses.write(exchange, HttpStatus.BAD_REQUEST, MESSAGE);
     }
 
-    /** Adds Access-Control-Allow-Origin etc. when the request comes from an allowed origin (nothing otherwise). */
+    /** Access-Control-Allow-Origin etc. are added only for an allowed origin. */
     private void addCorsHeaders(ServerWebExchange exchange) {
         if (corsConfigurationSource == null) {
             return;
@@ -90,7 +80,7 @@ public class MalformedPathWebFilter implements WebFilter, Ordered {
         if (rawPath == null || rawPath.isEmpty()) {
             return false;
         }
-        if (rawPath.contains("//") || rawPath.indexOf(';') >= 0 || rawPath.indexOf('\\') >= 0) {
+        if (rawPath.contains("//") || rawPath.contains(";") || rawPath.contains("\\")) {
             return true;
         }
         if (hasNonPrintableCharacter(rawPath) || hasForbiddenEncodedCharacter(rawPath)) {
@@ -103,7 +93,7 @@ public class MalformedPathWebFilter implements WebFilter, Ordered {
     private static boolean hasNonPrintableCharacter(String path) {
         for (int i = 0; i < path.length(); i++) {
             char c = path.charAt(i);
-            if (c < 0x21 || c > 0x7e) {
+            if (c <= ' ' || c > '~') {
                 return true;
             }
         }
@@ -111,7 +101,7 @@ public class MalformedPathWebFilter implements WebFilter, Ordered {
     }
 
     private static boolean hasForbiddenEncodedCharacter(String path) {
-        if (path.indexOf('%') < 0) {
+        if (!path.contains("%")) {
             return false;
         }
         String lower = path.toLowerCase(Locale.ROOT);

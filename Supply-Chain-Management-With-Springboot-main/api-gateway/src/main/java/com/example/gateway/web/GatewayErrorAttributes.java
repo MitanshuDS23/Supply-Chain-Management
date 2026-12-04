@@ -9,14 +9,15 @@ import org.springframework.web.reactive.function.server.ServerRequest;
 import java.util.Map;
 
 /**
- * Errors made by the gateway itself (unknown route, a service that does not answer, ...) use the platform's
- * common error body {@code {timestamp,status,error,message,path}}. Internal details are never shown for 5xx.
+ * The gateway's own errors (unknown route, a service that does not answer, ...) use the common error body
+ * {timestamp,status,error,message,path}. 500, 502, 503 and 504 get a fixed message, so no internal details leak.
  */
 @Component
 public class GatewayErrorAttributes extends DefaultErrorAttributes {
 
     @Override
     public Map<String, Object> getErrorAttributes(ServerRequest request, ErrorAttributeOptions options) {
+        // options is ignored on purpose: the body always has the same five fields.
         Map<String, Object> springError = super.getErrorAttributes(request,
                 ErrorAttributeOptions.of(ErrorAttributeOptions.Include.MESSAGE));
         HttpStatus status = statusOf(springError.get("status"));
@@ -26,8 +27,11 @@ public class GatewayErrorAttributes extends DefaultErrorAttributes {
 
     /** The HTTP status Spring reports; 500 when it is missing or not a standard status. */
     private static HttpStatus statusOf(Object rawStatus) {
-        if (rawStatus instanceof Integer code && HttpStatus.resolve(code) != null) {
-            return HttpStatus.valueOf(code);
+        if (rawStatus instanceof Integer) {
+            HttpStatus status = HttpStatus.resolve((Integer) rawStatus);
+            if (status != null) {
+                return status;
+            }
         }
         return HttpStatus.INTERNAL_SERVER_ERROR;
     }
@@ -35,7 +39,7 @@ public class GatewayErrorAttributes extends DefaultErrorAttributes {
     private static String messageFor(HttpStatus status, ServerRequest request, Object springMessage) {
         switch (status) {
             case NOT_FOUND:
-                return "No route found for " + request.method() + " " + request.path();
+                return ErrorResponses.noRouteMessage(request.method(), request.path());
             case GATEWAY_TIMEOUT:
                 return "The upstream service did not respond in time";
             case SERVICE_UNAVAILABLE:
@@ -46,9 +50,13 @@ public class GatewayErrorAttributes extends DefaultErrorAttributes {
             default:
                 break;
         }
-        // Any other status: use Spring's message when it has a real one, otherwise the name of the status.
-        boolean hasMessage = springMessage instanceof String text && !text.isBlank()
-                && !"No message available".equals(text);
-        return hasMessage ? (String) springMessage : status.getReasonPhrase();
+        // Other statuses: Spring's message if it has a real one, else the status name.
+        if (springMessage instanceof String) {
+            String text = (String) springMessage;
+            if (!text.isBlank() && !"No message available".equals(text)) {
+                return text;
+            }
+        }
+        return status.getReasonPhrase();
     }
 }

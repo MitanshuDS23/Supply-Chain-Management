@@ -20,11 +20,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * A product of the catalog (table "products").
- *
- * <p>{@code @Version} protects against lost updates: when two people save the same product at the same time,
- * the second save fails with 409 instead of overwriting the first. {@code @DynamicUpdate} makes each UPDATE
- * write only the columns that changed. The class is not Serializable on purpose: in Redis it is stored as JSON.
+ * A product of the catalog (table "products"). DynamicUpdate makes an UPDATE write only the changed columns.
+ * The class is not Serializable on purpose: in Redis it is stored as JSON.
  */
 @Entity
 @Table(name = "products", indexes = {
@@ -60,14 +57,17 @@ public class Product {
     @Column(name = "supplier_id", length = 50)
     private String supplierId;
 
-    /** Denormalized from the supplier; kept in sync when the supplier is renamed. */
+    /** Copy of the supplier's name; updated when the supplier is renamed. */
     @Column(name = "supplier_name")
     private String supplierName;
 
-    /** Starting stock given when the product was created. The live stock is kept by inventory-service. */
+    /** Starting stock only; the live stock is kept by inventory-service (GET /inventory/{productId}). */
     private Integer quantity;
 
-    /** Version number for the lost-update check; Hibernate increases it on every update. */
+    /**
+     * Lost-update check: when two people save the same row at the same time, the second save gets a 409.
+     * Hibernate adds 1 on every update, so there is no setter. "default 0" gives older rows a starting value.
+     */
     @Version
     @Column(nullable = false, columnDefinition = "bigint not null default 0")
     @Setter(AccessLevel.NONE)

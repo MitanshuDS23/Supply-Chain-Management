@@ -36,18 +36,19 @@ export function ToastProvider({ children }) {
       // Keep the last four toasts and add the new one.
       return [...current.slice(-4), { id, type, title, msg }]
     })
+    // A skipped duplicate gets this timer too; dismiss() then has nothing to remove.
     setTimeout(() => dismiss(id), type === 'error' ? ERROR_TOAST_MS : TOAST_MS)
   }, [dismiss])
 
-  // Stable identity so consumers can safely list it in hook dependencies.
-  const api = useMemo(() => ({
+  // useMemo returns the same object every render, so other files can put `toast` in hook dependencies.
+  const toastActions = useMemo(() => ({
     success: (title, msg) => push('success', title, msg),
     error: (title, msg) => push('error', title, msg),
     info: (title, msg) => push('info', title, msg),
   }), [push])
 
   return (
-    <ToastContext.Provider value={api}>
+    <ToastContext.Provider value={toastActions}>
       {children}
       <div className="toast-wrap" role="status" aria-live="polite">
         {toasts.map((toast) => (

@@ -1,6 +1,7 @@
 // Mirrors com.example.common.security.Authz (docs/ARCHITECTURE.md §3).
 // The backend is the real gate; these rules only decide what the UI shows.
 
+// Roles a user can have (they fill the role dropdowns). SERVICE is left out: only backend services use it.
 export const ROLES = [
   'ADMIN', 'MANAGER', 'PROCUREMENT_OFFICER', 'WAREHOUSE_STAFF',
   'DELIVERY_AGENT', 'FINANCE', 'SUPPLIER', 'CUSTOMER',
@@ -25,11 +26,12 @@ export function roleLabel(role) {
   return '—'
 }
 
-// ADMIN and SERVICE are always included (same as Authz.BASE).
+/** ADMIN and SERVICE are always included (as in the backend's Authz). */
 function base(...roles) {
   return ['ADMIN', 'SERVICE', ...roles]
 }
 
+// Named rules ("authz" = authorization). A rule is a list of allowed roles; '*' means every signed-in user.
 export const AUTHZ = {
   AUTHENTICATED: '*',
   ADMIN: base(),
@@ -56,16 +58,19 @@ export function anyOf(...rules) {
   return [...new Set(allRoles)]
 }
 
-/** True when the role list satisfies the rule ('*' = any authenticated user). */
+/** True when one of the user's roles is allowed by the rule. */
 export function allows(roles, rule) {
+  // No roles (for example not signed in): nothing is allowed, not even '*'.
   if (!roles || roles.length === 0) return false
+  // A missing rule (null or undefined, hence `==`) counts as '*'.
   if (rule === '*' || rule == null) return true
   // A rule is a list of roles, or a single role name.
   const allowedRoles = Array.isArray(rule) ? rule : [rule]
   return roles.some((role) => allowedRoles.includes(role))
 }
 
-// Which roles may open each page (matches the read rules of each endpoint family).
+// Which roles may open each page. Suppliers and inventory are stricter here than in the backend,
+// which lets every signed-in user read those lists.
 export const ACCESS = {
   dashboard: AUTHZ.AUTHENTICATED,
   products: AUTHZ.AUTHENTICATED,

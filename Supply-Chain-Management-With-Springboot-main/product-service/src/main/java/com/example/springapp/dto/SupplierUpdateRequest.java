@@ -6,8 +6,9 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
-/** PUT /suppliers/{id}: partial update, {@code null} fields are left untouched (the id cannot change). */
+/** Body of PUT /suppliers/{id}. Only the fields that are sent are changed (the id cannot change). */
 public record SupplierUpdateRequest(
+        // same rule as the name in ProductUpdateRequest
         @Pattern(regexp = "(?s).*\\S.*", message = "must not be blank") @Size(max = 255) String name,
         @Size(max = 255) String contactPerson,
         @Email @Size(max = 255) String email,

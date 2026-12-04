@@ -17,26 +17,31 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The answer when a service cannot be reached (it is down, not registered yet, refused the connection or
- * took too long). The routes in application.yml send such requests here
- * ({@code fallbackUri: forward:/fallback/<service>}) and the client gets a JSON 503.
+ * The JSON 503 when a service cannot be reached (down, not registered yet, connection refused or too slow).
+ * The routes in application.yml forward such requests here (fallbackUri: forward:/fallback/service-name).
  */
 @RestController
 @Slf4j
 public class FallbackController {
 
+    /** For example order-service. */
     private static final Pattern SERVICE_NAME = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
 
+    /** Any HTTP method on purpose: a failed request is forwarded here with its own method. */
     @RequestMapping("/fallback/{service}")
     public ResponseEntity<Map<String, Object>> fallback(@PathVariable String service, ServerWebExchange exchange) {
         Throwable cause = exchange.getAttribute(ServerWebExchangeUtils.CIRCUITBREAKER_EXECUTION_EXCEPTION_ATTR);
         String path = originalPath(exchange);
         if (cause == null) {
             // Not forwarded by a circuit breaker: a client called /fallback/** directly.
-            String message = "No route found for " + exchange.getRequest().getMethod() + " " + path;
+            String message = ErrorResponses.noRouteMessage(exchange.getRequest().getMethod(), path);
             return jsonResponse(HttpStatus.NOT_FOUND, message, path);
         }
-        String name = SERVICE_NAME.matcher(service).matches() ? service : "Service";
+        // {service} is client input, so it is used only if it looks like a service name.
+        String name = "Service";
+        if (SERVICE_NAME.matcher(service).matches()) {
+            name = service;
+        }
         log.warn("Fallback for {} on {}: {}: {}", name, path, cause.getClass().getSimpleName(), cause.getMessage());
         return jsonResponse(HttpStatus.SERVICE_UNAVAILABLE, name + " is temporarily unavailable", path);
     }
@@ -47,7 +52,7 @@ public class FallbackController {
                 .body(ErrorResponses.body(status, message, path));
     }
 
-    /** The path the client asked for (the request has been forwarded to /fallback/... by now). */
+    /** The path the client asked for (the request now points to /fallback/...). */
     private static String originalPath(ServerWebExchange exchange) {
         String original = exchange.getAttribute(CorrelationIdWebFilter.ORIGINAL_PATH_ATTR);
         if (original != null) {

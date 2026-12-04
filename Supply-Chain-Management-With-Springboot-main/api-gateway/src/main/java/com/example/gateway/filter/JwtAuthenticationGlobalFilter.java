@@ -5,6 +5,7 @@ import com.example.common.security.JwtService;
 import com.example.common.security.Roles;
 import com.example.gateway.web.ErrorResponses;
 import io.jsonwebtoken.JwtException;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -21,24 +22,20 @@ import reactor.core.publisher.Mono;
 import java.util.Set;
 
 /**
- * Checks the login token of every request before it is sent on to a service:
- * <ul>
- * <li>open to everyone: {@code POST /api/auth/login}, {@code POST /api/auth/signup}, any {@code OPTIONS} and
- * {@code /actuator/health/**};</li>
- * <li>everything else needs a valid {@code Authorization: Bearer <jwt>} header, otherwise a JSON 401;</li>
- * <li>{@code X-User-Name} / {@code X-User-Roles} sent by the client are always removed, and for a logged-in
- * user they are set again from the checked token. The {@code Authorization} header is passed on unchanged,
- * because every service checks the token again.</li>
- * </ul>
+ * Checks the login token before a request goes to a service. Open to everyone: POST /api/auth/login and
+ * /api/auth/signup, every OPTIONS request and /actuator/health/**; the rest needs a valid Bearer token, else a JSON
+ * 401. X-User-Name / X-User-Roles from the client are always removed, and set again from the token for a logged-in
+ * user. Authorization is passed on unchanged: every service checks the token again.
  */
 @Slf4j
+@RequiredArgsConstructor
 public class JwtAuthenticationGlobalFilter implements GlobalFilter, Ordered {
 
     public static final String USER_HEADER = "X-User-Name";
     public static final String ROLES_HEADER = "X-User-Roles";
-    /** Exchange attribute holding the authenticated {@link AuthUser} (used by the access log). */
+    /** Attribute key of the checked AuthUser (read by the access log). */
     public static final String AUTH_USER_ATTR = JwtAuthenticationGlobalFilter.class.getName() + ".user";
-    /** Runs before routing, rewriting and circuit breaking (after the auth rate limiter). */
+    /** After the auth rate limiter, before the route's own filters. */
     public static final int ORDER = Ordered.HIGHEST_PRECEDENCE + 10;
 
     static final String MISSING_TOKEN = "Authentication required: send 'Authorization: Bearer <token>'";
@@ -51,16 +48,16 @@ public class JwtAuthenticationGlobalFilter implements GlobalFilter, Ordered {
     private final JwtService jwtService;
     private final boolean rejectServiceTokens;
 
-    public JwtAuthenticationGlobalFilter(JwtService jwtService, boolean rejectServiceTokens) {
-        this.jwtService = jwtService;
-        this.rejectServiceTokens = rejectServiceTokens;
-    }
-
     @Override
     public int getOrder() {
         return ORDER;
     }
 
+    /**
+     * How to read a filter: "return chain.filter(exchange)" passes the request on (next filter, then the
+     * service), "return ErrorResponses.write(...)" answers here. The gateway is non-blocking (WebFlux), so both
+     * hand back the rest of the work as a Mono, and Spring runs it.
+     */
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
@@ -104,26 +101,30 @@ public class JwtAuthenticationGlobalFilter implements GlobalFilter, Ordered {
         return HttpMethod.POST.equals(method) && PUBLIC_POST_PATHS.contains(path);
     }
 
+    /** "Bearer" in any case; null when there is no token. */
     static String bearerToken(String header) {
-        if (header == null || header.length() <= BEARER.length()
-                || !header.regionMatches(true, 0, BEARER, 0, BEARER.length())) {
+        if (header == null || header.length() <= BEARER.length()) {
+            return null;
+        }
+        String prefix = header.substring(0, BEARER.length());
+        if (!prefix.equalsIgnoreCase(BEARER)) {
             return null;
         }
         String token = header.substring(BEARER.length()).trim();
-        return token.isEmpty() ? null : token;
+        if (token.isEmpty()) {
+            return null;
+        }
+        return token;
     }
 
-    /**
-     * Removes the identity headers a client may have sent itself and, if a user is given, sets them from the
-     * checked token.
-     */
+    /** Removes the identity headers the client sent and, for a logged-in user, sets them from the token. */
     private static ServerWebExchange withIdentity(ServerWebExchange exchange, AuthUser user) {
         HttpHeaders incoming = exchange.getRequest().getHeaders();
-        boolean nothingToChange = user == null && !incoming.containsKey(USER_HEADER)
-                && !incoming.containsKey(ROLES_HEADER);
-        if (nothingToChange) {
+        boolean clientSentIdentityHeaders = incoming.containsKey(USER_HEADER) || incoming.containsKey(ROLES_HEADER);
+        if (user == null && !clientSentIdentityHeaders) {
             return exchange;
         }
+        // Request headers are read-only: mutate() builds a changed copy of the request.
         ServerHttpRequest newRequest = exchange.getRequest().mutate().headers(headers -> {
             headers.remove(USER_HEADER);
             headers.remove(ROLES_HEADER);

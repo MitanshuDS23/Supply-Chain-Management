@@ -6,9 +6,8 @@ import java.math.BigDecimal;
 import java.time.Instant;
 
 /**
- * Payload of topic {@code product-events} (see docs/ARCHITECTURE.md section 4). The stock settings
- * (initialStock, reorderLevel, maxCapacity) are only set on CREATED so inventory-service can create an
- * accurate record if the direct call to it failed; they are null on UPDATED/DELETED.
+ * The JSON message on the Kafka topic "product-events" (see docs/ARCHITECTURE.md, section 4). Only CREATED
+ * carries the stock settings, as a fallback for a failed direct call to inventory-service.
  */
 public record ProductEvent(
         EventType eventType,
@@ -28,6 +27,7 @@ public record ProductEvent(
         DELETED
     }
 
+    /** UPDATED or DELETED event: the three nulls are initialStock, reorderLevel and maxCapacity. */
     public static ProductEvent of(EventType type, Product product) {
         return new ProductEvent(type, product.getId(), product.getName(), product.getCategory(),
                 product.getPrice(), product.getSupplierId(), null, null, null, Instant.now());

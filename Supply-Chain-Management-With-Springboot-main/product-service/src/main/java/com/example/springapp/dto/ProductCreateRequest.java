@@ -10,8 +10,8 @@ import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 
 /**
- * POST /products. {@code quantity} is the initial stock (default 0); {@code reorderLevel} and
- * {@code maxCapacity} only configure the inventory record created for the product.
+ * Body of POST /products. quantity is the starting stock (default 0). reorderLevel and maxCapacity are not
+ * stored on the product; inventory-service gets them for the stock record.
  */
 public record ProductCreateRequest(
         @NotBlank @Size(max = 255) String name,

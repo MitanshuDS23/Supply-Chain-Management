@@ -44,74 +44,72 @@ public class JwtService {
         this.key = Keys.hmacShaKeyFor(bytes);
     }
 
-    // ---------------------------------------------------------------- issuing tokens
-
     /** Token for a logged-in user. */
     public String generateToken(String username, String email, Collection<String> roles) {
-        return build(username, email, roles, props.getExpirationMs(), Map.of());
+        return buildToken(username, email, roles, props.getExpirationMs(), Map.of());
     }
 
     /** Token for a logged-in user with extra claims (for example the supplierId of a supplier account). */
     public String generateToken(String username, String email, Collection<String> roles, Map<String, Object> extra) {
-        return build(username, email, roles, props.getExpirationMs(), extra);
+        return buildToken(username, email, roles, props.getExpirationMs(), extra);
     }
 
     /**
-     * Short-lived SERVICE token without an audience. Services reject it (see {@link #parse(String, String)});
-     * use {@link #generateServiceToken(String, String)} for real calls.
+     * Short-lived SERVICE token without an audience. Services reject it (see parse below);
+     * use generateServiceToken(serviceName, audience) for real calls.
      */
     public String generateServiceToken(String serviceName) {
         return generateServiceToken(serviceName, null);
     }
 
     /**
-     * Short-lived token a service uses to call {@code audience} (the target's spring.application.name)
-     * with its own identity. The audience stops a token handed to one service from being replayed
-     * against another.
+     * Short-lived token a service uses to call the service named audience (its spring.application.name)
+     * with its own identity. Because of the audience, a token sent to one service cannot be reused at another.
      */
     public String generateServiceToken(String serviceName, String audience) {
         Map<String, Object> extra = Map.of();
         if (audience != null && !audience.isBlank()) {
             extra = Map.of(Claims.AUDIENCE, audience.toLowerCase(Locale.ROOT));
         }
-        return build(serviceName, null, List.of(Roles.SERVICE), props.getServiceTokenExpirationMs(), extra);
+        return buildToken(serviceName, null, List.of(Roles.SERVICE), props.getServiceTokenExpirationMs(), extra);
     }
 
     public long getExpirationMs() {
         return props.getExpirationMs();
     }
 
-    private String build(String subject, String email, Collection<String> roles, long ttlMs, Map<String, Object> extra) {
+    private String buildToken(String subject, String email, Collection<String> roles, long validForMs,
+            Map<String, Object> extraClaims) {
         long now = System.currentTimeMillis();
         JwtBuilder builder = Jwts.builder()
                 .setId(UUID.randomUUID().toString())
                 .setIssuer(props.getIssuer())
                 .setSubject(subject)
                 .setIssuedAt(new Date(now))
-                .setExpiration(new Date(now + ttlMs))
+                .setExpiration(new Date(now + validForMs))
                 .claim(ROLES_CLAIM, List.copyOf(roles));
         if (email != null) {
             builder.claim(EMAIL_CLAIM, email);
         }
-        extra.forEach(builder::claim);
+        for (Map.Entry<String, Object> extraClaim : extraClaims.entrySet()) {
+            builder.claim(extraClaim.getKey(), extraClaim.getValue());
+        }
         return builder.signWith(key, SignatureAlgorithm.HS256).compact();
     }
 
-    // ---------------------------------------------------------------- reading tokens
-
     /** @throws JwtException if the token is malformed, expired or signed with another key. */
     public AuthUser parse(String token) {
-        return toUser(claims(token));
+        return toUser(readClaims(token));
     }
 
     /**
-     * Like {@link #parse(String)}, and additionally requires a SERVICE token to name {@code serviceName}
-     * as its audience. {@code serviceName == null} skips the audience check.
+     * Like parse(token), and a SERVICE token must also name serviceName as its audience.
+     * When serviceName is null, the audience is not checked.
      *
      * @throws JwtException if the token is invalid or a SERVICE token was issued for another service
      */
     public AuthUser parse(String token, String serviceName) {
-        Claims claims = claims(token);
+        Claims claims = readClaims(token);
         AuthUser user = toUser(claims);
         if (serviceName != null && user.hasRole(Roles.SERVICE)) {
             String audience = claims.getAudience();
@@ -123,7 +121,7 @@ public class JwtService {
     }
 
     /** Checks the signature, the expiry and the issuer, and returns the token's content. */
-    private Claims claims(String token) {
+    private Claims readClaims(String token) {
         return Jwts.parserBuilder()
                 .setSigningKey(key)
                 .requireIssuer(props.getIssuer())

@@ -11,19 +11,20 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Optional;
 
+/** Database access for suppliers. */
 public interface SupplierRepository extends JpaRepository<Supplier, String> {
 
     Page<Supplier> findByRatingGreaterThanEqual(Double rating, Pageable pageable);
 
     /**
-     * Shared row lock (SELECT ... FOR SHARE) taken while a product is linked to the supplier, so a
-     * concurrent supplier deletion cannot leave the product with a dangling supplierId.
+     * Locks the supplier row for reading (SELECT ... FOR SHARE) until the transaction ends, so the supplier
+     * cannot be deleted while a product is linked to it.
      */
     @Lock(LockModeType.PESSIMISTIC_READ)
     @Query("select s from Supplier s where s.id = :id")
     Optional<Supplier> findByIdForShare(@Param("id") String id);
 
-    /** Exclusive row lock taken before deleting, see {@link #findByIdForShare}. */
+    /** Locks the row for writing (SELECT ... FOR UPDATE) before a delete; waits until no product is being linked. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from Supplier s where s.id = :id")
     Optional<Supplier> findByIdForUpdate(@Param("id") String id);

@@ -6,7 +6,7 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
-/** POST /suppliers. A blank {@code id} is generated as SUP-xxxx. */
+/** Body of POST /suppliers. A missing or blank id gets the next free one (SUP-1001, SUP-1002, ...). */
 public record SupplierCreateRequest(
         @Size(max = 50) String id,
         @NotBlank @Size(max = 255) String name,

@@ -17,13 +17,13 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Protects login and signup against password guessing: each client IP may call them only a limited number
- * of times per minute (default 20). Extra requests get a JSON 429 with a {@code Retry-After} header.
- * The client IP comes from {@link ClientIpResolver}.
+ * Protects login and signup against password guessing: a limited number of calls per minute and client IP
+ * (default 20). Extra requests get a JSON 429 with a Retry-After header.
  */
 @Slf4j
 public class AuthRateLimitGlobalFilter implements GlobalFilter, Ordered {
 
+    /** After the CORS header clean-up, before the JWT filter (+10). */
     public static final int ORDER = Ordered.HIGHEST_PRECEDENCE + 5;
 
     private final TokenBucketRateLimiter limiter;
@@ -48,12 +48,12 @@ public class AuthRateLimitGlobalFilter implements GlobalFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
         String path = normalizedPath(request);
-        boolean isLimitedRequest = enabled && !HttpMethod.OPTIONS.equals(request.getMethod()) && paths.contains(path);
-        if (!isLimitedRequest) {
+        if (!isLimited(request, path)) {
             return chain.filter(exchange);
         }
         String client = clientIp(request);
-        TokenBucketRateLimiter.Decision decision = limiter.tryAcquire(client + '|' + path);
+        String bucketKey = client + '|' + path; // one bucket per client and path
+        TokenBucketRateLimiter.Decision decision = limiter.tryAcquire(bucketKey);
         HttpHeaders headers = exchange.getResponse().getHeaders();
         headers.set("X-RateLimit-Limit", String.valueOf(decision.limit()));
         headers.set("X-RateLimit-Remaining", String.valueOf(decision.remaining()));
@@ -66,18 +66,37 @@ public class AuthRateLimitGlobalFilter implements GlobalFilter, Ordered {
                 "Too many requests. Retry after " + decision.retryAfterSeconds() + " second(s)");
     }
 
+    /** OPTIONS requests (CORS pre-flights) are never limited. */
+    private boolean isLimited(ServerHttpRequest request, String path) {
+        if (!enabled) {
+            return false;
+        }
+        if (HttpMethod.OPTIONS.equals(request.getMethod())) {
+            return false;
+        }
+        return paths.contains(path);
+    }
+
     /**
-     * The path the way the service will read it: decoded, without empty parts or a trailing slash.
-     * So "/api/auth/%6Cogin" or "/api/auth//login/" cannot get around the limit.
+     * The path decoded, without ";params", empty parts or a trailing slash, so that "/api/auth/%6Cogin" or
+     * "/api/auth//login/" cannot get around the limit.
      */
     static String normalizedPath(ServerHttpRequest request) {
         StringBuilder path = new StringBuilder();
+        // Elements are "/" separators and segments such as "api"; empty segments are skipped.
         for (PathContainer.Element element : request.getPath().pathWithinApplication().elements()) {
-            if (element instanceof PathContainer.PathSegment segment && !segment.valueToMatch().isEmpty()) {
-                path.append('/').append(segment.valueToMatch());
+            if (element instanceof PathContainer.PathSegment) {
+                PathContainer.PathSegment segment = (PathContainer.PathSegment) element;
+                String value = segment.valueToMatch();
+                if (!value.isEmpty()) {
+                    path.append('/').append(value);
+                }
             }
         }
-        return path.length() == 0 ? "/" : path.toString();
+        if (path.length() == 0) {
+            return "/";
+        }
+        return path.toString();
     }
 
     String clientIp(ServerHttpRequest request) {

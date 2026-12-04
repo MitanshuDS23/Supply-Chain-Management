@@ -14,6 +14,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -34,13 +35,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The security setup of every servlet service. A service gets it just by depending on scm-common
- * (it is listed in {@code META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}):
- * <ul>
- * <li>stateless JWT authentication on every request ({@link JwtAuthenticationFilter});</li>
- * <li>method security, so controllers can use {@code @PreAuthorize(Authz.X)};</li>
- * <li>JSON 401/403 responses and CORS.</li>
- * </ul>
+ * Security setup of every servlet service: checks each request's JWT (JwtAuthenticationFilter), turns on
+ * method security for @PreAuthorize(Authz.X), answers 401 and 403 with JSON and sets up CORS. Spring Boot loads
+ * it because it is listed in META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports.
+ * The annotations here and in the other auto-configuration classes:
+ * - @ConditionalOnMissingBean: only if the service has not defined such a bean itself
+ * - @ConditionalOnClass: only when that library (Feign, Kafka, Tomcat) is on the classpath
+ * - @ConditionalOnWebApplication(SERVLET): only in Spring MVC services, not in the reactive api-gateway
+ * - proxyBeanMethods = false: no proxy; one is only needed when a bean method calls another
  */
 @AutoConfiguration(before = UserDetailsServiceAutoConfiguration.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
@@ -48,7 +50,7 @@ import java.util.List;
 @EnableMethodSecurity
 public class SecurityAutoConfiguration {
 
-    /** Paths that never need a token. Services add their own with {@code security.public-paths}. */
+    /** Paths that never need a token. Services add their own with security.public-paths. */
     private static final List<String> ALWAYS_PUBLIC = List.of("/actuator/health/**", "/actuator/info", "/error");
 
     @Bean
@@ -72,14 +74,11 @@ public class SecurityAutoConfiguration {
         };
     }
 
-    /**
-     * The HTTP firewall rejects non-normalised or malicious URLs (e.g. "//", "/../", encoded slashes).
-     * Without a handler the request ended as an empty 200; answer with the common 400 JSON body instead.
-     */
+    /** Spring Security's firewall rejects odd or malicious URLs ("//", "/../", encoded slashes): answer with JSON. */
     @Bean
     @ConditionalOnMissingBean(RequestRejectedHandler.class)
     public RequestRejectedHandler jsonRequestRejectedHandler(ObjectMapper objectMapper) {
-        return (request, response, exception) -> writeError(response, objectMapper, 400, "Bad Request",
+        return (request, response, exception) -> writeError(response, objectMapper, HttpStatus.BAD_REQUEST,
                 "Malformed request URL", request.getRequestURI());
     }
 
@@ -89,31 +88,42 @@ public class SecurityAutoConfiguration {
             JwtProperties properties, ObjectMapper objectMapper) throws Exception {
         List<String> publicPaths = new ArrayList<>(ALWAYS_PUBLIC);
         publicPaths.addAll(properties.getPublicPaths());
+        String[] publicPathPatterns = publicPaths.toArray(new String[0]);
 
-        http.csrf(csrf -> csrf.disable())
-                .cors(cors -> cors.configurationSource(corsConfigurationSource(properties)))
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .httpBasic(basic -> basic.disable())
-                .formLogin(form -> form.disable())
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers(publicPaths.toArray(new String[0])).permitAll()
-                        .anyRequest().authenticated())
-                .exceptionHandling(errors -> errors
-                        .authenticationEntryPoint(unauthorizedHandler(objectMapper))
-                        .accessDeniedHandler(forbiddenHandler(objectMapper)))
-                .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
+        // no CSRF check: it protects cookie logins, these services use a Bearer token
+        http.csrf(csrf -> csrf.disable());
+        // which web sites may call the API from a browser
+        http.cors(cors -> cors.configurationSource(corsConfigurationSource(properties)));
+        // no HTTP session: every request brings its own token
+        http.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
+        // no HTTP Basic and no login form
+        http.httpBasic(basic -> basic.disable());
+        http.formLogin(form -> form.disable());
+        // CORS preflight (OPTIONS) and the public paths need no token; everything else does
+        http.authorizeHttpRequests(auth -> auth
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                .requestMatchers(publicPathPatterns).permitAll()
+                .anyRequest().authenticated());
+        // JSON answers for 401 (no valid token) and 403 (not allowed)
+        http.exceptionHandling(errors -> errors
+                .authenticationEntryPoint(unauthorizedHandler(objectMapper))
+                .accessDeniedHandler(forbiddenHandler(objectMapper)));
+        // check the JWT early, just before where Spring Security's (disabled) login filter would run
+        http.addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
-    /** 401: no token was sent, or the token was rejected by {@link JwtAuthenticationFilter}. */
+    /** 401: no token was sent, or JwtAuthenticationFilter rejected the token. */
     private static AuthenticationEntryPoint unauthorizedHandler(ObjectMapper objectMapper) {
         return (request, response, exception) -> {
-            String message = tokenWasRejected(request)
-                    ? "Invalid or expired token"
-                    : "Authentication required: send 'Authorization: Bearer <token>'";
+            String message;
+            if (tokenWasRejected(request)) {
+                message = "Invalid or expired token";
+            } else {
+                message = "Authentication required: send 'Authorization: Bearer <token>'";
+            }
             response.setHeader("WWW-Authenticate", "Bearer");
-            writeError(response, objectMapper, 401, "Unauthorized", message, request.getRequestURI());
+            writeError(response, objectMapper, HttpStatus.UNAUTHORIZED, message, request.getRequestURI());
         };
     }
 
@@ -121,9 +131,9 @@ public class SecurityAutoConfiguration {
         return request.getAttribute(JwtAuthenticationFilter.JWT_ERROR_ATTRIBUTE) != null;
     }
 
-    /** 403: the caller is logged in but the URL rules do not allow the request. */
+    /** 403: the caller is logged in but is not allowed to make the request. */
     private static AccessDeniedHandler forbiddenHandler(ObjectMapper objectMapper) {
-        return (request, response, exception) -> writeError(response, objectMapper, 403, "Forbidden",
+        return (request, response, exception) -> writeError(response, objectMapper, HttpStatus.FORBIDDEN,
                 "You do not have permission to perform this action", request.getRequestURI());
     }
 
@@ -141,17 +151,15 @@ public class SecurityAutoConfiguration {
     }
 
     /** Writes the common JSON error body straight to the response (used where no controller is involved). */
-    private static void writeError(HttpServletResponse response, ObjectMapper mapper, int status, String error,
+    private static void writeError(HttpServletResponse response, ObjectMapper mapper, HttpStatus status,
             String message, String path) throws IOException {
-        response.setStatus(status);
+        response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        mapper.writeValue(response.getOutputStream(), ErrorBody.withRequestId(status, error, message, path));
+        mapper.writeValue(response.getOutputStream(),
+                ErrorBody.withRequestId(status.value(), status.getReasonPhrase(), message, path));
     }
 
-    /**
-     * Adds the Authorization header to Feign calls (see {@link FeignAuthForwardingInterceptor}).
-     * Only used by services that have Feign on the classpath.
-     */
+    /** Adds the Authorization header to Feign calls; only in services that have Feign. */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = "feign.RequestInterceptor")
     public static class FeignAuthConfiguration {

@@ -6,16 +6,9 @@ import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 
 /**
- * Opt-in Feign configuration for internal system calls that must run with the calling
- * service's own identity (role SERVICE) instead of the end user's token, e.g. an order placed by a
- * CUSTOMER reserving stock in inventory-service. The calling service authorizes the user at its
- * own boundary first.
- *
- * <pre>
- * &#64;FeignClient(name = "inventory-service", configuration = ServiceAuthFeignConfiguration.class)
- * </pre>
- *
- * Deliberately NOT annotated with {@code @Configuration} so it only applies to clients that name it.
+ * For Feign calls made as this service (role SERVICE) instead of with the user's token, for example order-service
+ * reserving stock for a customer's order (it checks the user's rights first). Add it to a client with
+ * configuration = ServiceAuthFeignConfiguration.class. No @Configuration on purpose: it only applies to those clients.
  */
 public class ServiceAuthFeignConfiguration {
 
@@ -23,9 +16,11 @@ public class ServiceAuthFeignConfiguration {
     public RequestInterceptor serviceTokenRequestInterceptor(JwtService jwtService, Environment env) {
         String serviceName = env.getProperty("spring.application.name", "service");
         return template -> {
+            // header() adds to an existing header instead of replacing it, so remove the old one first
             template.removeHeader(HttpHeaders.AUTHORIZATION);
-            template.header(HttpHeaders.AUTHORIZATION, JwtAuthenticationFilter.BEARER
-                    + jwtService.generateServiceToken(serviceName, FeignAuthForwardingInterceptor.targetName(template)));
+            String targetService = FeignAuthForwardingInterceptor.targetName(template);
+            String serviceToken = jwtService.generateServiceToken(serviceName, targetService);
+            template.header(HttpHeaders.AUTHORIZATION, JwtAuthenticationFilter.BEARER + serviceToken);
         };
     }
 }

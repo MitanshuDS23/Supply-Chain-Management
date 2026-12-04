@@ -2,7 +2,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext.jsx'
 import { ACCESS } from './auth/roles.js'
 import Layout from './components/Layout.jsx'
-import { Loading, NoAccess } from './components/ui.jsx'
+import { NoAccess } from './components/ui.jsx'
 import Login from './pages/Login.jsx'
 import Signup from './pages/Signup.jsx'
 import Dashboard from './pages/Dashboard.jsx'
@@ -20,15 +20,8 @@ import Users from './pages/Users.jsx'
 
 /** Requires a session; otherwise redirects to /login and remembers where the user was going. */
 function Protected({ children }) {
-  const { user, ready } = useAuth()
+  const { user } = useAuth()
   const location = useLocation()
-  if (!ready) {
-    return (
-      <div className="center" style={{ minHeight: '100vh' }}>
-        <Loading />
-      </div>
-    )
-  }
   if (!user) {
     const cameFrom = location.pathname + location.search
     return <Navigate to="/login" replace state={{ from: cameFrom }} />
@@ -36,7 +29,7 @@ function Protected({ children }) {
   return children
 }
 
-/** Public auth pages bounce signed-in users back to where they came from. */
+/** Sign-in and sign-up: a signed-in user is sent on to the page they asked for, or the dashboard. */
 function PublicOnly({ children }) {
   const { user } = useAuth()
   const location = useLocation()
@@ -46,7 +39,7 @@ function PublicOnly({ children }) {
   return children
 }
 
-/** Role gate for a page (the backend enforces the same rules). */
+/** Hides the page when the user's roles do not pass the rule. The backend checks requests too. */
 function Allow({ rule, children }) {
   const { can } = useAuth()
   if (!can(rule)) {
@@ -55,7 +48,7 @@ function Allow({ rule, children }) {
   return children
 }
 
-// Every page behind the role gate: its path, the roles that may open it and its component.
+// Pages behind the role gate. `Page` is capitalized because JSX only treats such names as components.
 const PAGES = [
   { path: '/products', rule: ACCESS.products, Page: Products },
   { path: '/suppliers', rule: ACCESS.suppliers, Page: Suppliers },

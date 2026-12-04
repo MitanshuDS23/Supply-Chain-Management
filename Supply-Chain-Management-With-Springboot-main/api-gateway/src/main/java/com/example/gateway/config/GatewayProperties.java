@@ -8,15 +8,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * The gateway's own settings (the "gateway" section of application.yml):
- * <pre>
- * gateway.security.reject-service-tokens=true      # SERVICE tokens are internal-only
- * gateway.rate-limit.requests-per-minute=20        # per client IP and auth endpoint
- * gateway.rate-limit.trusted-proxies=172.28.0.10   # proxies whose X-Real-IP / X-Forwarded-For is believed
- * gateway.circuit-breaker.timeout=35s              # time limiter (> httpclient response-timeout)
- * </pre>
- */
+/** The "gateway" section of application.yml, one inner class per sub-section; the values here are the defaults. */
 @ConfigurationProperties(prefix = "gateway")
 @Getter
 public class GatewayProperties {
@@ -28,10 +20,7 @@ public class GatewayProperties {
     @Getter
     @Setter
     public static class Security {
-        /**
-         * Refuse tokens with the SERVICE role at the gateway. Services create them for calls between
-         * themselves; those calls never go through the gateway.
-         */
+        /** Refuse SERVICE tokens: services use them only for calls between themselves, never through the gateway. */
         private boolean rejectServiceTokens = true;
     }
 
@@ -39,27 +28,29 @@ public class GatewayProperties {
     @Setter
     public static class RateLimit {
         private boolean enabled = true;
+        /** Allowed calls per minute, per client IP and limited path. */
         private int requestsPerMinute = 20;
+        /** The limited paths (exact match, after AuthRateLimitGlobalFilter.normalizedPath). */
         private List<String> paths = new ArrayList<>(List.of("/api/auth/login", "/api/auth/signup"));
-        /** How many clients are remembered before idle ones are dropped. */
+        /** Above this many client/path pairs, idle ones are removed more often (up to once a second). */
         private int maxTrackedClients = 10_000;
         /**
-         * IP addresses or CIDR ranges of reverse proxies that are allowed to report the client IP. Only when the
-         * request comes from one of them is the client taken from X-Real-IP, else from the right-most
-         * X-Forwarded-For element. Empty (default): those headers are ignored.
+         * Reverse proxies (IP addresses or CIDR ranges) whose X-Real-IP / X-Forwarded-For is believed, see
+         * ClientIpResolver. Empty (default): those headers are ignored.
          */
         private List<String> trustedProxies = new ArrayList<>();
-        /**
-         * Deprecated: use {@link #trustedProxies}. {@code true} also trusts every address in the private and
-         * loopback networks ({@link com.example.gateway.filter.ClientIpResolver#PRIVATE_NETWORKS}) as a proxy.
-         */
+        /** Deprecated: use trustedProxies. true also trusts the private and loopback networks as proxies. */
         private boolean trustForwardedFor = false;
     }
 
+    /**
+     * Defaults: a route's breaker looks at its last 20 calls (it needs at least 10), opens when at least half of
+     * them failed and tries the service again after 10 seconds.
+     */
     @Getter
     @Setter
     public static class CircuitBreaker {
-        /** Must be longer than spring.cloud.gateway.httpclient.response-timeout so slow but healthy calls finish. */
+        /** Must be longer than spring.cloud.gateway.httpclient.response-timeout. */
         private Duration timeout = Duration.ofSeconds(35);
         private int slidingWindowSize = 20;
         private int minimumNumberOfCalls = 10;
